@@ -19,7 +19,22 @@ class CodexPage(SettingsPage):
         subscription_layout.addWidget(note)
         layout.addWidget(subscription)
 
-        api = QtWidgets.QGroupBox("OpenAI API")
+        note = QtWidgets.QLabel(translate(
+            "SettingsDialog", "Choose Codex · Subscription, the model and reasoning effort in the chat panel."))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+
+    def _show(self, cfg, label):
+        pass
+
+
+class CodexApiPage(SettingsPage):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        api = QtWidgets.QGroupBox("Codex API")
         api_layout = QtWidgets.QFormLayout(api)
         self.api_key_edit = QtWidgets.QLineEdit()
         self.api_key_edit.setEchoMode(QtWidgets.QLineEdit.Password)
@@ -32,12 +47,6 @@ class CodexPage(SettingsPage):
         note.setWordWrap(True)
         api_layout.addRow(note)
         layout.addWidget(api)
-
-        note = QtWidgets.QLabel(translate(
-            "SettingsDialog", "Choose the connection, model and reasoning effort in the chat panel."))
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        layout.addStretch()
 
     def _show(self, cfg, label):
         self.api_key_edit.setText(cfg.codex_api_key)

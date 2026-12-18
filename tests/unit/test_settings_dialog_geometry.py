@@ -91,7 +91,13 @@ def test_connection_tabs_fit_and_save_codex_api_key(qapp, tmp_config_dir):
             area = tabs.widget(i)
             assert area.widget().width() <= area.viewport().width()
             assert area.horizontalScrollBar().maximum() == 0
-        dlg.codex_page.api_key_edit.setText("file:/my-api-key")
+        assert not dlg.codex_page.findChildren(QtWidgets.QLineEdit)
+        api_edit = dlg.provider_page.codex_api_page.api_key_edit
+        assert api_edit.isVisible() is False
+        tabs.setCurrentIndex(1)
+        qapp.processEvents()
+        assert api_edit.isVisible()
+        api_edit.setText("file:/my-api-key")
         dlg._save()
         assert cfg.codex_api_key == "file:/my-api-key"
         assert cfg.chat_backend == "codex"

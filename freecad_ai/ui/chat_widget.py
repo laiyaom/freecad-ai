@@ -2015,7 +2015,7 @@ class ChatDockWidget(QDockWidget):
         if key is None or self._codex_models_worker is not None:
             return
         if cfg.chat_backend == "codex_api" and not cfg.codex_api_key:
-            self.codex_model_combo.setToolTip("Configure the Codex API key in Settings.")
+            self.codex_model_combo.setToolTip("Configure the Codex API key in Settings → API Providers.")
             return
         self._codex_refresh_btn.setEnabled(False)
         self._codex_refresh_btn.setText("…")

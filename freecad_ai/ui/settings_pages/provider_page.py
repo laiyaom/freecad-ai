@@ -7,6 +7,7 @@ from ...config import get_config, PROVIDER_PRESETS
 from ...llm.client import take_max_tokens_row
 from ..provider_section import ProviderSection
 from .base import SettingsPage
+from .codex_page import CodexApiPage
 
 QWidget = QtWidgets.QWidget
 QVBoxLayout = QtWidgets.QVBoxLayout
@@ -183,7 +184,7 @@ class ProviderPage(SettingsPage):
 
     busyChanged = Signal(bool)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, include_codex_api=False):
         super().__init__(parent)
         self._last_model_name = ""  # track model name for param save/load
         self._cfg = None
@@ -200,6 +201,9 @@ class ProviderPage(SettingsPage):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.codex_api_page = CodexApiPage() if include_codex_api else None
+        if self.codex_api_page is not None:
+            layout.addWidget(self.codex_api_page)
 
         # LLM Provider + Utility models: shared with Edit → Preferences
         # (#99). The page-only parts ride on its signals.
@@ -304,14 +308,22 @@ class ProviderPage(SettingsPage):
         # Profile edits stay in the section's own copy until save (see
         # ProviderSection.load for why the live singleton must not see them).
         self.section.load(cfg, label=label)
+        if self.codex_api_page is not None:
+            self.codex_api_page.load(cfg)
 
     # The section keeps its own baseline (profiles, active, utilities); the
     # params table is part of the profile and commits through aboutToCommit.
     def is_dirty(self):
-        return self._baseline is not None and self.section.is_dirty()
+        return self._baseline is not None and (
+            self.section.is_dirty()
+            or (self.codex_api_page is not None and self.codex_api_page.is_dirty()))
 
     def apply_to(self, cfg):
-        if not self.is_dirty():
+        if self._baseline is None:
+            return
+        if self.codex_api_page is not None:
+            self.codex_api_page.apply_to(cfg)
+        if not self.section.is_dirty():
             return
         self.section.apply_to(cfg)
         # cfg.temperature is still the job-level fallback create_client

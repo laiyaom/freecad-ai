@@ -78,7 +78,7 @@ class CodexAppServer:
                 from ..utils.secret_source import resolve_secret
                 api_key = resolve_secret(self._api_key)
                 if not api_key:
-                    raise RuntimeError("Configure a Codex API key in Settings.")
+                    raise RuntimeError("Configure a Codex API key in Settings → API Providers.")
                 # Never overwrite the user's subscription login or shared keyring.
                 self._api_home = tempfile.TemporaryDirectory(prefix="freecad-codex-api-")
                 env["CODEX_HOME"] = self._api_home.name

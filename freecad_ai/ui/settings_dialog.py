@@ -75,7 +75,7 @@ class SettingsDialog(QDialog):
         self.codex_page = CodexPage() if tabbed else None
         self.provider_page = None
         if not codex_only:
-            self.provider_page = ProviderPage()
+            self.provider_page = ProviderPage(include_codex_api=tabbed)
             self.provider_section = self.provider_page.section
             self.provider_page.busyChanged.connect(
                 lambda busy: (self.save_btn.setEnabled(not busy),
@@ -101,7 +101,7 @@ class SettingsDialog(QDialog):
                 if page is not None:
                     tabs.addTab(self._scroll_pages([page], compact=True),
                                 translate("SettingsDialog", title))
-            if tabbed and not get_config().uses_codex and self.provider_page is not None:
+            if tabbed and get_config().chat_backend != "codex" and self.provider_page is not None:
                 tabs.setCurrentIndex(1)
             outer_layout.addWidget(tabs, 1)
         else:

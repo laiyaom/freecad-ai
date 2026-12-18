@@ -76,7 +76,7 @@ Both UIs edit the same file, `<FreeCADAI dir>/config.json`; FreeCAD's own parame
 
 The chat dock defaults to Codex Subscription on a fresh installation. Select a connection in the chat dock. For Codex, choose **Codex · Subscription** or **Codex · API Key**. Both support Codex models and reasoning effort.
 
-1. Install [Codex CLI](https://learn.chatgpt.com/docs/cli). For Subscription, sign in using `codex login` with your ChatGPT account. For API Key, enter an OpenAI API key in Settings → Codex.
+1. Install [Codex CLI](https://learn.chatgpt.com/docs/cli). For Subscription, sign in using `codex login` with your ChatGPT account. For API Key, enter an OpenAI API key in Settings → API Providers → Codex API.
 2. Select the **FreeCAD AI** workbench to open the chat dock. Enable **Keep chat panel open when switching workbenches** in Settings to also restore it when FreeCAD starts.
 3. Choose a model from the **Codex model** picker, or leave **Codex default** selected. Choose the reasoning effort from **Effort**, which lists the selected model's supported levels. **Refresh** fetches the current model IDs and reasoning efforts for the selected Codex connection. On macOS, the ChatGPT app’s bundled Codex CLI is preferred when installed.
 4. In **Settings → General → CAD mode**, choose **Plan** to review suggestions or **Act** to let Codex call FreeCAD tools.
