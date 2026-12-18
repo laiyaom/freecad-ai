@@ -1,4 +1,4 @@
-"""ChatGPT-authenticated Codex App Server transport for the chat dock."""
+"""Codex App Server transport for the chat dock."""
 
 import json
 import os
@@ -56,8 +56,10 @@ def conversation_input(messages):
 class CodexAppServer:
     """One isolated, cancellable stdio session per FreeCAD chat turn."""
 
-    def __init__(self, interrupted):
+    def __init__(self, interrupted, *, api_key=None):
         self.interrupted = interrupted
+        self._api_key = api_key
+        self._api_home = None
         self._incoming = queue.Queue()
         self._next_id = 0
         self._process = None
@@ -67,11 +69,25 @@ class CodexAppServer:
         executable = _codex_executable()
         self._workspace = tempfile.TemporaryDirectory(prefix="freecad-codex-")
         try:
+            args = [executable, "app-server", "-c", "mcp_servers={}",
+                    "-c", "features.shell_tool=false", "-c", "features.plugins=false",
+                    "-c", 'web_search="disabled"']
+            env = os.environ.copy()
+            api_key = None
+            if self._api_key is not None:
+                from ..utils.secret_source import resolve_secret
+                api_key = resolve_secret(self._api_key)
+                if not api_key:
+                    raise RuntimeError("Configure a Codex API key in Settings.")
+                # Never overwrite the user's subscription login or shared keyring.
+                self._api_home = tempfile.TemporaryDirectory(prefix="freecad-codex-api-")
+                env["CODEX_HOME"] = self._api_home.name
+                for name in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY",
+                             "CODEX_ACCESS_TOKEN"):
+                    env.pop(name, None)
+                args += ["-c", 'cli_auth_credentials_store="file"']
             self._process = subprocess.Popen(
-                [executable, "app-server", "-c", "mcp_servers={}",
-                 "-c", "features.shell_tool=false", "-c", "features.plugins=false",
-                 "-c", 'web_search="disabled"'],
-                cwd=self._workspace.name, stdin=subprocess.PIPE,
+                args, env=env, cwd=self._workspace.name, stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, encoding="utf-8", bufsize=1,
             )
@@ -81,8 +97,16 @@ class CodexAppServer:
                 "capabilities": {"experimentalApi": True},
             })
             self._send({"method": "initialized"})
+            if api_key is not None:
+                try:
+                    self._request("account/login/start", {"type": "apiKey", "apiKey": api_key})
+                except RuntimeError:
+                    raise RuntimeError("Codex API key login failed.") from None
             account = self._request("account/read", {"refreshToken": False}).get("account")
-            if not account or account.get("type") != "chatgpt":
+            expected = "apiKey" if api_key is not None else "chatgpt"
+            if not account or account.get("type") != expected:
+                if api_key is not None:
+                    raise RuntimeError("Codex API key authentication failed.")
                 raise RuntimeError("Codex is not signed in with ChatGPT. Run 'codex login' and choose ChatGPT sign-in.")
             return self
         except BaseException:
@@ -102,6 +126,8 @@ class CodexAppServer:
             self._process.stdout.close()
         if self._workspace is not None:
             self._workspace.cleanup()
+        if self._api_home is not None:
+            self._api_home.cleanup()
 
     def _read_stdout(self):
         try:

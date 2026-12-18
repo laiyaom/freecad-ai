@@ -1,12 +1,10 @@
 """The workbench's Settings dialog (gear button, FreeCADAI_OpenSettings).
 
-A frame around the four settings pages that Edit → Preferences → FreeCAD
-AI also shows (#101): it stacks them in one scroll area and adds OK/Cancel
-plus the one thing only a dialog can do, vetoing OK on a profile that
-cannot work. The pages own every field; OK writes only what changed.
+The shared preferences pages own each field; Save writes only changes.
+The chat settings present connection and behavior pages as tabs.
 """
 
-from .compat import QtWidgets
+from .compat import QtCore, QtWidgets
 from ..i18n import translate
 
 QDialog = QtWidgets.QDialog
@@ -19,38 +17,26 @@ QMessageBox = QtWidgets.QMessageBox
 from ..config import get_config, notify_config_changed, save_current_config
 from .provider_section import ProviderSection
 from .settings_pages import BehaviorPage, McpPage, ProviderPage, ToolsPage
+from .settings_pages.codex_page import CodexPage
 
 
 class SettingsDialog(QDialog):
     """Configuration dialog for FreeCAD AI."""
 
-    def __init__(self, parent=None, *, codex_only=False):
+    def __init__(self, parent=None, *, codex_only=False, tabbed=False):
         super().__init__(parent)
         self.setWindowTitle(translate("SettingsDialog", "FreeCAD AI Settings"))
         self.setMinimumHeight(400)
-        self._build_ui(codex_only)
-        # Width comes from the built layout, never a constant. The profile
-        # row (combo + New/Rename/Delete) is the widest thing on the form
-        # and its buttons are translated, so a hardcoded width clips the
-        # rightmost one in some locale — which is how a 540 predating that
-        # row came to hide Delete behind a horizontal scrollbar. Must run
-        # after _build_ui(): sizeHint() before it describes an empty dialog.
-        # Height stays fixed; the content is taller than most screens and
-        # is meant to scroll — which is also why the vertical scrollbar is
-        # always there, and why its width has to be added on: sizeHint()
-        # does not reserve room for it, leaving the form overflowing by
-        # exactly one scrollbar and growing a horizontal one to say so.
-        width = self.sizeHint().width() + self.style().pixelMetric(
-            QtWidgets.QStyle.PM_ScrollBarExtent)
+        self._build_ui(codex_only, tabbed)
+        # Reserve the vertical scrollbar and use the layout's translated size.
+        areas = self.findChildren(QtWidgets.QScrollArea)
+        body_width = max((a.widget().minimumSizeHint().width() for a in areas), default=0)
+        width = max(self.sizeHint().width(), body_width + 56)
         self.setMinimumWidth(width)
         w, h = self._saved_size() or (width, 700)
         avail = self.screen().availableGeometry()
-        # Never below the layout's width (#78), never beyond the screen
-        # (saved on a big monitor, reopened on a laptop).
         self.resize(max(width, min(w, avail.width())),
                     max(self.minimumHeight(), min(h, avail.height())))
-        # Only a size the user changed is written back: an untouched
-        # dialog changes no config field, size included.
         self._opened_size = (self.width(), self.height())
         self._load_from_config()
 
@@ -83,19 +69,10 @@ class SettingsDialog(QDialog):
             save_current_config()
         super().done(result)
 
-    def _build_ui(self, codex_only):
+    def _build_ui(self, codex_only, tabbed):
         outer_layout = QVBoxLayout(self)
 
-        # Scrollable content area
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        scroll_widget = QtWidgets.QWidget()
-        layout = QVBoxLayout(scroll_widget)
-        layout.setContentsMargins(0, 0, 0, 0)
-        scroll.setWidget(scroll_widget)
-        outer_layout.addWidget(scroll, 1)  # stretch factor 1 — takes available space
-
+        self.codex_page = CodexPage() if tabbed else None
         self.provider_page = None
         if not codex_only:
             self.provider_page = ProviderPage()
@@ -103,20 +80,33 @@ class SettingsDialog(QDialog):
             self.provider_page.busyChanged.connect(
                 lambda busy: (self.save_btn.setEnabled(not busy),
                               self.cancel_btn.setEnabled(not busy)))
-            layout.addWidget(self.provider_page)
 
-        self.behavior_page = BehaviorPage(codex_only=codex_only)
-        layout.addWidget(self.behavior_page)
-
-        self.tools_page = ToolsPage(codex_only=codex_only)
-        layout.addWidget(self.tools_page)
+        self.behavior_page = BehaviorPage(codex_only=codex_only, compact=tabbed)
+        self.tools_page = ToolsPage(codex_only=codex_only, compact=tabbed)
         self.tools_page.closeHostRequested.connect(
             lambda save: self._on_close_requested(save))
+        self.mcp_page = McpPage(codex_only=codex_only, compact=tabbed)
 
-        self.mcp_page = McpPage(codex_only=codex_only)
-        layout.addWidget(self.mcp_page)
+        if codex_only or tabbed:
+            outer_layout.setContentsMargins(12, 12, 12, 12)
+            outer_layout.setSpacing(12)
+            tabs = QtWidgets.QTabWidget()
+            for page, title in (
+                (self.codex_page, "Codex"),
+                (self.provider_page, "API Providers"),
+                (self.behavior_page, "General"),
+                (self.tools_page, "Tools && Skills"),
+                (self.mcp_page, "MCP Servers"),
+            ):
+                if page is not None:
+                    tabs.addTab(self._scroll_pages([page], compact=True),
+                                translate("SettingsDialog", title))
+            if tabbed and not get_config().uses_codex and self.provider_page is not None:
+                tabs.setCurrentIndex(1)
+            outer_layout.addWidget(tabs, 1)
+        else:
+            outer_layout.addWidget(self._scroll_pages(self._pages()), 1)
 
-        # Dialog buttons (outside scroll area)
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
 
@@ -131,11 +121,37 @@ class SettingsDialog(QDialog):
         self.cancel_btn.clicked.connect(self.reject)
         btn_layout.addWidget(self.cancel_btn)
 
+        if codex_only or tabbed:
+            for button in (self.save_btn, self.cancel_btn):
+                button.setStyleSheet("QPushButton { padding: 5px 16px; min-width: 88px; }")
+                button.ensurePolished()
+            width = max(self.save_btn.sizeHint().width(), self.cancel_btn.sizeHint().width())
+            self.save_btn.setFixedWidth(width)
+            self.cancel_btn.setFixedWidth(width)
+            self.save_btn.setDefault(True)
         outer_layout.addLayout(btn_layout)
+
+    @staticmethod
+    def _scroll_pages(pages, compact=False):
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        content = QtWidgets.QWidget()
+        layout = QVBoxLayout(content)
+        margin = 12 if compact else 0
+        layout.setContentsMargins(margin, margin, margin, margin)
+        for page in pages:
+            layout.addWidget(page)
+        if compact:
+            layout.addStretch()
+            scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(content)
+        return scroll
 
     def _pages(self):
         pages = (self.behavior_page, self.tools_page, self.mcp_page)
-        return (self.provider_page,) + pages if self.provider_page is not None else pages
+        pages = (self.provider_page,) + pages if self.provider_page is not None else pages
+        return (self.codex_page,) + pages if getattr(self, "codex_page", None) is not None else pages
 
     def _load_from_config(self):
         cfg = get_config()
@@ -214,25 +230,19 @@ class SettingsDialog(QDialog):
 
     def _save(self):
         """OK: veto check, every page's changes, one save, one notify."""
-        # Commit the visible profile widgets first, so the veto sees the
-        # Base URL as typed.
         if self.provider_page is not None:
             section = self.provider_page.section
             section.commit()
             if not self._confirm_incomplete_profiles(section.profiles()):
                 return
         cfg = get_config()
-        # Provider last: its #10 reranker default applies only while the
-        # live config is still at factory defaults, so an explicit choice
-        # the Tools page just wrote wins.
+        # Provider follows Tools so the explicit reranker choice wins.
         for page in (self.behavior_page, self.tools_page, self.mcp_page,
-                     self.provider_page):
+                     self.provider_page, getattr(self, "codex_page", None)):
             if page is not None:
                 page.apply_to(cfg)
         self._remember_size()  # one write for OK, not a second in done()
         save_current_config()
-        # The chat panel (and anything else showing config-derived state)
-        # refreshes from this, whichever window saved (#99).
         notify_config_changed()
         for page in self._pages():
             page.after_save(cfg)

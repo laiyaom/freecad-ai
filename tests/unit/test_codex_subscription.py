@@ -152,3 +152,77 @@ def test_desktop_codex_takes_precedence_over_old_path_cli(monkeypatch):
     monkeypatch.setattr(module.os, "access", lambda path, mode: path == desktop)
     monkeypatch.setattr(module.shutil, "which", lambda name: "/opt/homebrew/bin/codex")
     assert _codex_executable() == desktop
+
+
+def test_codex_access_modes_keep_separate_model_and_effort():
+    cfg = AppConfig(chat_backend="codex", codex_model="subscription-model",
+                    codex_reasoning_effort="high")
+    cfg.chat_backend = "codex_api"
+    cfg.selected_codex_model = "api-model"
+    cfg.selected_codex_effort = "low"
+    cfg.codex_api_key = "file:/some-key-file"
+    loaded = AppConfig.from_dict(cfg.to_dict())
+    assert loaded.uses_codex
+    assert loaded.codex_auth_key == "file:/some-key-file"
+    assert loaded.selected_codex_model == "api-model"
+    assert loaded.selected_codex_effort == "low"
+    loaded.chat_backend = "codex"
+    assert loaded.codex_auth_key is None
+    assert loaded.selected_codex_model == "subscription-model"
+    assert loaded.selected_codex_effort == "high"
+    loaded.chat_backend = "provider"
+    assert not loaded.uses_codex
+
+
+def test_api_login_uses_isolated_home_and_cleans_it(monkeypatch):
+    from pathlib import Path
+    from freecad_ai.llm import codex_subscription as module
+
+    monkeypatch.setenv("CODEX_HOME", "/shared-user-codex-home")
+    monkeypatch.setenv("OPENAI_API_KEY", "inherited-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.invalid")
+    monkeypatch.setattr(module, "_codex_executable", lambda: "codex")
+    process = Mock()
+    process.poll.return_value = 0
+    popen = Mock(return_value=process)
+    monkeypatch.setattr(module.subprocess, "Popen", popen)
+    monkeypatch.setattr(module.threading, "Thread", Mock())
+    server = CodexAppServer(lambda: False, api_key="test-api-key")
+    server._request = Mock(side_effect=[{}, {"type": "apiKey"}, {"account": {"type": "apiKey"}}])
+    server._send = Mock()
+    with server:
+        env = popen.call_args.kwargs["env"]
+        home = Path(env["CODEX_HOME"])
+        assert home.is_dir()
+        assert str(home) != "/shared-user-codex-home"
+        assert "OPENAI_API_KEY" not in env
+        assert "OPENAI_BASE_URL" not in env
+        assert 'cli_auth_credentials_store="file"' in popen.call_args.args[0]
+        assert "test-api-key" not in popen.call_args.args[0]
+        server._request.assert_any_call("account/login/start",
+                                        {"type": "apiKey", "apiKey": "test-api-key"})
+    assert not home.exists()
+    assert module.os.environ["CODEX_HOME"] == "/shared-user-codex-home"
+
+
+def test_default_install_uses_subscription_and_openai_api_preset(tmp_config_dir):
+    from freecad_ai.config import load_config, save_config, ProviderConfig
+
+    fresh = load_config()
+    assert fresh.chat_backend == "codex"
+    assert fresh.active_profile == "openai"
+    assert fresh.provider.name == "openai"
+    assert fresh.provider.model
+    save_config(AppConfig(chat_backend="codex"))
+    assert load_config().active_profile == "openai"
+    preset = ProviderConfig()
+    preset.apply_preset("openai")
+    save_config(AppConfig(chat_backend="codex", profiles={"anthropic": preset}))
+    assert load_config().active_profile == "openai"
+    configured = AppConfig(chat_backend="codex",
+                           profiles={"anthropic": ProviderConfig(api_key="example")})
+    save_config(configured)
+    assert load_config().active_profile == "anthropic"
+    configured.chat_backend = "provider"
+    save_config(configured)
+    assert load_config().chat_backend == "provider"

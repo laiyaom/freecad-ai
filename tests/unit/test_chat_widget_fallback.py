@@ -13,6 +13,7 @@ except ImportError:
     except ImportError:
         pytest.skip("PySide6/PySide2 not available", allow_module_level=True)
 
+from freecad_ai.config import AppConfig
 from freecad_ai.core.conversation import Conversation  # noqa: E402
 from freecad_ai.ui import chat_widget as cw  # noqa: E402
 
@@ -176,6 +177,7 @@ def test_start_worker_connects_every_slot(monkeypatch):
             made["started"] = True
 
     monkeypatch.setattr(cw, "_LLMWorker", _Fake)
+    monkeypatch.setattr(cw, "get_config", lambda: AppConfig(chat_backend="provider"))
     fake = SimpleNamespace(_set_loading=MagicMock(), _append_html=MagicMock(),
                            _WORKER_SLOTS=W._WORKER_SLOTS)
     for _, slot in W._WORKER_SLOTS:
@@ -373,6 +375,7 @@ class _SignalWorker:
 
 def _started(monkeypatch):
     monkeypatch.setattr(cw, "_LLMWorker", _SignalWorker)
+    monkeypatch.setattr(cw, "get_config", lambda: AppConfig(chat_backend="provider"))
     fake = SimpleNamespace(_set_loading=MagicMock(), _append_html=MagicMock(),
                            _WORKER_SLOTS=W._WORKER_SLOTS)
     for _, slot in W._WORKER_SLOTS:

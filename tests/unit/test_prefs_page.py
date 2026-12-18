@@ -264,11 +264,12 @@ class TestCloseHost:
         loose.form.deleteLater()
 
 
-def test_initgui_registers_only_subscription_relevant_pages():
+def test_initgui_registers_connection_and_behavior_pages():
     src = open(os.path.join(PROJECT_ROOT, "InitGui.py"), encoding="utf-8").read()
-    start = src.index("for _cls in (_pp.FreeCADAIBehaviorPrefs")
+    start = src.index("for _cls in (_pp.FreeCADAICodexPrefs")
     block = src[start:src.index("addPreferencePage", start)]
-    assert [n for n in ALL if n in block] == ALL[1:]
+    assert [n for n in ALL if n in block] == ALL
+    assert "FreeCADAICodexPrefs" in block
     assert "FreeCADAIPrefsPage" not in src
 
 

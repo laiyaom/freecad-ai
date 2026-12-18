@@ -2,7 +2,7 @@
 
 > **Alpha software** — this project is in early development. Expect rough edges, breaking changes, and the occasional FreeCAD crash from LLM-generated code. Use with caution and save your work frequently.
 
-An AI-powered assistant workbench for FreeCAD that generates and executes Python code to create 3D models from natural language descriptions. This fork uses your ChatGPT subscription through Codex CLI.
+An AI-powered assistant workbench for FreeCAD that generates and executes Python code to create 3D models from natural language descriptions. This fork supports Codex with a ChatGPT subscription or an OpenAI API key, alongside configurable API provider profiles.
 
 ## Features
 
@@ -24,7 +24,7 @@ An AI-powered assistant workbench for FreeCAD that generates and executes Python
 ## Requirements
 
 - FreeCAD 1.0+ (integration tests pass on 1.0.1, 1.0.2, 1.1.1, 1.1.4 and the 26.3 release candidate; day-to-day GUI use on 1.1.x, Linux)
-- Codex CLI signed in to ChatGPT with a subscription that includes Codex
+- For Codex: Codex CLI and either a ChatGPT subscription that includes Codex or an OpenAI API key. Other providers use their own API configuration.
 
 ## Installation
 
@@ -67,21 +67,23 @@ Restart FreeCAD. The **FreeCAD AI** workbench will appear in the workbench selec
 
 There are two ways to configure FreeCAD AI:
 
-- **Edit → Preferences → FreeCAD AI** has three pages (Behavior, Tools, MCP) showing the same settings as the workbench's Settings dialog; both write `config.json` directly.
-- **Settings** (at the bottom of the chat panel) — the same three pages in one window.
+- **Edit → Preferences → FreeCAD AI** has five pages (Codex, Provider, Behavior, Tools, MCP) showing the same settings as the workbench's Settings dialog; both write `config.json` directly.
+- **Settings** (at the bottom of the chat panel) — the same settings in a tabbed window.
 
 Both UIs edit the same file, `<FreeCADAI dir>/config.json`; FreeCAD's own parameter store (`user.cfg`) holds no FreeCAD AI settings.
 
-### Codex subscription chat
+### Choose a chat connection
 
-To use your ChatGPT subscription directly in the FreeCAD AI chat dock:
+The chat dock defaults to Codex Subscription on a fresh installation. Select a connection in the chat dock. For Codex, choose **Codex · Subscription** or **Codex · API Key**. Both support Codex models and reasoning effort.
 
-1. Install [Codex CLI](https://learn.chatgpt.com/docs/cli) and sign in using `codex login` with your ChatGPT account.
+1. Install [Codex CLI](https://learn.chatgpt.com/docs/cli). For Subscription, sign in using `codex login` with your ChatGPT account. For API Key, enter an OpenAI API key in Settings → Codex.
 2. Select the **FreeCAD AI** workbench to open the chat dock. Enable **Keep chat panel open when switching workbenches** in Settings to also restore it when FreeCAD starts.
-3. Choose a model from the **Codex model** picker, or leave **Codex default** selected. Choose the reasoning effort from **Effort**, which lists the selected model's supported levels. **Refresh** fetches the current model IDs and reasoning efforts from your signed-in account. On macOS, the ChatGPT app’s bundled Codex CLI is preferred when installed.
-4. In **Settings → Behavior → CAD mode**, choose **Plan** to review suggestions or **Act** to let Codex call FreeCAD tools.
+3. Choose a model from the **Codex model** picker, or leave **Codex default** selected. Choose the reasoning effort from **Effort**, which lists the selected model's supported levels. **Refresh** fetches the current model IDs and reasoning efforts for the selected Codex connection. On macOS, the ChatGPT app’s bundled Codex CLI is preferred when installed.
+4. In **Settings → General → CAD mode**, choose **Plan** to review suggestions or **Act** to let Codex call FreeCAD tools.
 
-This integration uses the [Codex App Server](https://learn.chatgpt.com/docs/app-server) over stdio and reuses its ChatGPT sign-in. The model and reasoning effort selections are saved locally. Codex usage is subject to your ChatGPT plan's limits. The integration has been tested with Codex CLI 0.169.0 and the ChatGPT desktop bundle on FreeCAD 26.3 on macOS.
+This integration uses the [Codex App Server](https://learn.chatgpt.com/docs/app-server) over stdio with an isolated API authentication session for API Key mode. Model and reasoning effort selections are saved separately for each mode. Subscription usage uses your plan; API key usage is billed by the API.
+
+For other providers, create a connection profile with its provider, base URL, API key and model in **Settings → API Providers**, test the connection, then select that profile from the chat connection picker. The integration has been tested with Codex CLI 0.169.0 and the ChatGPT desktop bundle on FreeCAD 26.3 on macOS.
 
 ### Configuration paths
 

@@ -72,3 +72,29 @@ def test_the_content_fits_without_a_horizontal_scrollbar(dialog):
                 or area.widget().sizeHint().width()
                 <= area.viewport().width()), (
             "settings content is wider than its viewport")
+
+
+def test_connection_tabs_fit_and_save_codex_api_key(qapp, tmp_config_dir):
+    from freecad_ai.config import get_config
+    cfg = get_config()
+    cfg.chat_backend = "codex"
+    dlg = SettingsDialog(tabbed=True)
+    try:
+        dlg.show()
+        qapp.processEvents()
+        tabs = dlg.findChild(QtWidgets.QTabWidget)
+        assert tabs.count() == 5
+        assert dlg.save_btn.width() == dlg.cancel_btn.width()
+        for i in range(tabs.count()):
+            tabs.setCurrentIndex(i)
+            qapp.processEvents()
+            area = tabs.widget(i)
+            assert area.widget().width() <= area.viewport().width()
+            assert area.horizontalScrollBar().maximum() == 0
+        dlg.codex_page.api_key_edit.setText("file:/my-api-key")
+        dlg._save()
+        assert cfg.codex_api_key == "file:/my-api-key"
+        assert cfg.chat_backend == "codex"
+    finally:
+        dlg.close()
+        dlg.deleteLater()

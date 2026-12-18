@@ -589,9 +589,12 @@ class AppConfig:
     # here; it is skipped at run time, so switching the active profile
     # never rewrites this list.
     fallback_profiles: list = field(default_factory=list)
-    chat_backend: str = "provider"  # desktop chat migrates this to Codex
+    chat_backend: str = "provider"  # provider, codex, or codex_api
     codex_model: str = ""  # empty = local Codex default
     codex_reasoning_effort: str = ""  # empty = Codex default
+    codex_api_key: str = ""
+    codex_api_model: str = ""
+    codex_api_reasoning_effort: str = ""
     mode: str = "plan"  # "plan" or "act"
     max_tokens: int = 4096
     context_window: int = 64000  # tokens — compaction triggers above this
@@ -792,6 +795,37 @@ class AppConfig:
             self.active_profile = next(iter(self.profiles))
 
     @property
+    def uses_codex(self) -> bool:
+        return self.chat_backend in ("codex", "codex_api")
+
+    @property
+    def selected_codex_model(self) -> str:
+        return self.codex_api_model if self.chat_backend == "codex_api" else self.codex_model
+
+    @selected_codex_model.setter
+    def selected_codex_model(self, value):
+        if self.chat_backend == "codex_api":
+            self.codex_api_model = value
+        else:
+            self.codex_model = value
+
+    @property
+    def selected_codex_effort(self) -> str:
+        return (self.codex_api_reasoning_effort if self.chat_backend == "codex_api"
+                else self.codex_reasoning_effort)
+
+    @selected_codex_effort.setter
+    def selected_codex_effort(self, value):
+        if self.chat_backend == "codex_api":
+            self.codex_api_reasoning_effort = value
+        else:
+            self.codex_reasoning_effort = value
+
+    @property
+    def codex_auth_key(self):
+        return self.codex_api_key if self.chat_backend == "codex_api" else None
+
+    @property
     def provider(self) -> ProviderConfig:
         """The active profile.
 
@@ -959,7 +993,7 @@ def load_config() -> AppConfig:
     page left in FreeCAD's parameter store (#99).
     """
     _ensure_dirs()
-    cfg = AppConfig()
+    cfg = AppConfig(chat_backend="codex")
     config_loaded_ok = True
     if os.path.exists(CONFIG_FILE):
         try:
@@ -979,13 +1013,25 @@ def load_config() -> AppConfig:
     # reads those params is built. rerank_params itself is legacy.)
     if config_loaded_ok:
         _migrate_param_store(cfg)
+        # The original addon seeded an empty Anthropic profile. Use an
+        # OpenAI preset for Codex installations with that untouched profile.
+        changed = False
+        profile = ProviderConfig()
+        profile.apply_preset("openai")
+        if (cfg.uses_codex
+                and cfg.profiles in ({"anthropic": ProviderConfig()}, {"anthropic": profile})
+                and not cfg.provider_keys.get("anthropic")
+                and not cfg.utility_profiles and not cfg.fallback_profiles):
+            cfg.profiles = {"openai": profile}
+            cfg.active_profile = "openai"
+            changed = True
         # Seed the agent recipes (#139) in memory, and persist them only
         # into a config.json that already exists, so the user finds the key
         # there to edit. A fresh install gets no file just from loading,
         # and a failed write must never break startup.
         # An unedited pre-#146 Claude Code entry gains env_token the same way.
         from .agent_recipes import migrate_recipes, seed_recipes
-        changed = seed_recipes(cfg)
+        changed = seed_recipes(cfg) or changed
         changed = migrate_recipes(cfg) or changed
         if changed and os.path.exists(CONFIG_FILE):
             try:

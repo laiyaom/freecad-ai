@@ -1,10 +1,10 @@
-"""Edit → Preferences → FreeCAD AI: four pages, one per settings page (#101).
+"""Edit → Preferences → FreeCAD AI: five pages, one per settings page (#101).
 
 FreeCAD instantiates each class itself (InitGui.py registers them with
 Gui.addPreferencePage) and calls loadSettings() each time Preferences
 opens and saveSettings() on every OK and Apply, for every page, opened or
 not. Each page writes only the fields that differ from what it loaded, so
-an untouched OK leaves config.json byte-identical, and four pages saving in
+an untouched OK leaves config.json byte-identical, and pages saving in
 turn never undo one another.
 
 Every class needs its own module-level name: FreeCAD keys Python pages by
@@ -86,6 +86,14 @@ class _PrefsPageBase:
         return isinstance(self.form.window(), QtWidgets.QDialog)
 
 
+class FreeCADAICodexPrefs(_PrefsPageBase):
+    _TITLE = QT_TRANSLATE_NOOP("SettingsDialog", "Codex")
+
+    def _make_page(self):
+        from .settings_pages.codex_page import CodexPage
+        return CodexPage()
+
+
 class FreeCADAIProviderPrefs(_PrefsPageBase):
     _TITLE = QT_TRANSLATE_NOOP("SettingsDialog", "Provider")
 
@@ -113,7 +121,7 @@ class FreeCADAIBehaviorPrefs(_PrefsPageBase):
 
     def _make_page(self):
         from .settings_pages.behavior_page import BehaviorPage
-        return BehaviorPage(codex_only=True)
+        return BehaviorPage(compact=True)
 
 
 class FreeCADAIToolsPrefs(_PrefsPageBase):
@@ -121,7 +129,7 @@ class FreeCADAIToolsPrefs(_PrefsPageBase):
 
     def _make_page(self):
         from .settings_pages.tools_page import ToolsPage
-        page = ToolsPage(codex_only=True)
+        page = ToolsPage(compact=True)
         # A host that cannot close cannot reveal the docked editor, so
         # Edit/New open externally instead of prompting.
         page.host_can_close = self._host_can_close
@@ -133,4 +141,4 @@ class FreeCADAIMcpPrefs(_PrefsPageBase):
 
     def _make_page(self):
         from .settings_pages.mcp_page import McpPage
-        return McpPage(codex_only=True)
+        return McpPage(compact=True)

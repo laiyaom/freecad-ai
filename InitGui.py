@@ -121,7 +121,7 @@ class OpenSettingsCommand:
 
     def Activated(self, index=0):
         from freecad_ai.ui.settings_dialog import SettingsDialog
-        dlg = SettingsDialog(Gui.getMainWindow(), codex_only=True)
+        dlg = SettingsDialog(Gui.getMainWindow(), tabbed=True)
         dlg.exec()
 
     def IsActive(self):
@@ -345,11 +345,12 @@ try:
 except Exception:
     pass
 
-# Register the FreeCAD AI pages in Edit → Preferences: the same three pages
+# Register the FreeCAD AI pages in Edit → Preferences: the same pages
 # the Settings dialog shows, writing config.json directly (#99, #101).
 try:
     from freecad_ai.ui import prefs_page as _pp
-    for _cls in (_pp.FreeCADAIBehaviorPrefs, _pp.FreeCADAIToolsPrefs,
+    for _cls in (_pp.FreeCADAICodexPrefs, _pp.FreeCADAIProviderPrefs,
+                 _pp.FreeCADAIBehaviorPrefs, _pp.FreeCADAIToolsPrefs,
                  _pp.FreeCADAIMcpPrefs):
         Gui.addPreferencePage(_cls, "FreeCAD AI")
 except Exception as _e:

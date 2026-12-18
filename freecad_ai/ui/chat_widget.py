@@ -36,7 +36,7 @@ Slot = QtCore.Slot
 QTextCursor = QtGui.QTextCursor
 
 from ..config import (LOGS_DIR, add_config_listener, compaction_threshold,
-                      get_config, prune_oldest_files, remove_config_listener,
+                      get_config, notify_config_changed, prune_oldest_files, remove_config_listener,
                       save_current_config)
 from ..core.conversation import Conversation
 from ..core.executor import extract_code_blocks, extract_truncated_block, execute_code
@@ -642,10 +642,14 @@ class _CodexModelsWorker(QThread):
     models_ready = Signal(object, str)
     error_occurred = Signal(str)
 
+    def __init__(self, parent, key):
+        super().__init__(parent)
+        self.key = key
+
     def run(self):
         from ..llm.codex_subscription import CodexAppServer, CodexInterrupted
         try:
-            with CodexAppServer(self.isInterruptionRequested) as server:
+            with CodexAppServer(self.isInterruptionRequested, api_key=self.key[1]) as server:
                 models = server.list_models()
                 configured_model = server.configured_model()
             self.models_ready.emit(models, configured_model)
@@ -660,8 +664,10 @@ class _CodexWorker(_LLMWorker):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.model = get_config().codex_model
-        self.effort = get_config().codex_reasoning_effort
+        cfg = get_config()
+        self.model = cfg.selected_codex_model
+        self.effort = cfg.selected_codex_effort
+        self.api_key = cfg.codex_auth_key
 
     def run(self):
         from ..llm.codex_subscription import CodexAppServer, CodexInterrupted
@@ -669,7 +675,7 @@ class _CodexWorker(_LLMWorker):
             messages = self._work.get_messages_for_api(start_index=self.start_index,
                                                        strip_thinking=True)
             tools = self.registry.to_mcp_schema(self.filter_names) if self.registry else []
-            with CodexAppServer(self.isInterruptionRequested) as server:
+            with CodexAppServer(self.isInterruptionRequested, api_key=self.api_key) as server:
                 server.turn(self.system_prompt, messages, tools,
                             self._on_codex_text, self._on_codex_tool,
                             model=self.model, effort=self.effort)
@@ -1094,6 +1100,7 @@ class ChatDockWidget(QDockWidget):
         self._worker = None
         self._codex_models_worker = None
         self._codex_models = None
+        self._codex_catalog_key = None
         self._codex_configured_model = ""
         self._detached_workers = []  # stopped but still running (#104)
         self._last_worker = None     # Save Log after a detach (#104)
@@ -1122,12 +1129,6 @@ class ChatDockWidget(QDockWidget):
         # Initialize hook registry on main thread (before any worker threads)
         from ..hooks import get_hook_registry
         get_hook_registry()
-
-        # Migrate the backend selection saved by earlier builds of this fork.
-        cfg = get_config()
-        if cfg.chat_backend != "codex":
-            cfg.chat_backend = "codex"
-            save_current_config()
 
         self._build_ui()
         self._ensure_vision_fallback()
@@ -1181,7 +1182,7 @@ class ChatDockWidget(QDockWidget):
             pass
         self._refresh_input_history()
         self._register_config_listener()
-        self._refresh_codex_models()
+        self._sync_connection_controls()
 
     def _mark_shutdown(self):
         self._shutting_down = True
@@ -1318,14 +1319,22 @@ class ChatDockWidget(QDockWidget):
         self.danger_banner.setVisible(False)
         layout.addWidget(self.danger_banner)
 
-        model_layout = QHBoxLayout()
+        self.connection_combo = QComboBox()
+        self.connection_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.connection_combo.setMinimumContentsLength(12)
+        self.connection_combo.setToolTip("Select a Codex access method or API provider profile.")
+        self.connection_combo.currentIndexChanged.connect(self._on_connection_changed)
+        layout.addWidget(self.connection_combo)
+        self._model_row = QtWidgets.QWidget()
+        model_layout = QHBoxLayout(self._model_row)
+        model_layout.setContentsMargins(0, 0, 0, 0)
         self.codex_model_combo = QComboBox()
-        self.codex_model_combo.setToolTip("Codex model using your ChatGPT subscription.")
+        self.codex_model_combo.setToolTip("Codex model")
         self.codex_model_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.codex_model_combo.setMinimumContentsLength(10)
         self.codex_model_combo.addItem("Codex default", "")
-        if cfg.codex_model:
-            self.codex_model_combo.addItem(cfg.codex_model, cfg.codex_model)
+        if cfg.selected_codex_model:
+            self.codex_model_combo.addItem(cfg.selected_codex_model, cfg.selected_codex_model)
             self.codex_model_combo.setCurrentIndex(1)
         self.codex_model_combo.currentIndexChanged.connect(self._on_codex_model_changed)
         model_layout.addWidget(self.codex_model_combo, 1)
@@ -1341,10 +1350,14 @@ class ChatDockWidget(QDockWidget):
         )
         self._codex_refresh_btn.setFixedWidth(34)
         self._codex_refresh_btn.setAccessibleName("Refresh Codex models")
-        self._codex_refresh_btn.setToolTip("Fetch available models from the signed-in Codex account.")
+        self._codex_refresh_btn.setToolTip("Fetch models for the selected Codex connection.")
         self._codex_refresh_btn.clicked.connect(self._refresh_codex_models)
         model_layout.addWidget(self._codex_refresh_btn)
-        layout.addLayout(model_layout)
+        layout.addWidget(self._model_row)
+        self._provider_model_label = QLabel()
+        self._provider_model_label.setWordWrap(True)
+        self._provider_model_label.setTextFormat(Qt.PlainText)
+        layout.addWidget(self._provider_model_label)
 
         # ── Chat display ──
         self.chat_display = QTextBrowser()
@@ -1636,7 +1649,7 @@ class ChatDockWidget(QDockWidget):
         # Show one-time hint if vision not tested and user is sending images
         pending_images = self._attachment_strip.get_images()
         cfg = get_config()
-        if (cfg.chat_backend != "codex" and pending_images and cfg.provider.vision_detected is None
+        if (not cfg.uses_codex and pending_images and cfg.provider.vision_detected is None
                 and not self._vision_hint_shown):
             self._vision_hint_shown = True
             self._append_html(
@@ -1677,7 +1690,7 @@ class ChatDockWidget(QDockWidget):
 
         # Check if conversation needs compaction
         cfg = get_config()
-        if (cfg.chat_backend != "codex"
+        if (not cfg.uses_codex
                 and self.conversation.needs_compaction(compaction_threshold(cfg))):
             self._compact_and_send()
             return
@@ -1946,12 +1959,67 @@ class ChatDockWidget(QDockWidget):
             return make_image_content_block(img_bytes)
         return None
 
+    @staticmethod
+    def _codex_key(cfg):
+        return (cfg.chat_backend, cfg.codex_auth_key) if cfg.uses_codex else None
+
+    def _sync_connection_controls(self):
+        cfg = get_config()
+        combo = self.connection_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("Codex · Subscription", "codex")
+        combo.addItem("Codex · API Key", "codex_api")
+        for label, profile in cfg.profiles.items():
+            title = label if label == profile.name else f"{label} ({profile.name})"
+            combo.addItem(f"API · {title}", "provider:" + label)
+        selection = cfg.chat_backend if cfg.uses_codex else "provider:" + cfg.active_profile
+        combo.setCurrentIndex(combo.findData(selection))
+        combo.blockSignals(False)
+        self._model_row.setVisible(cfg.uses_codex)
+        self._provider_model_label.setVisible(not cfg.uses_codex)
+        self._provider_model_label.setText(cfg.provider.model)
+        key = self._codex_key(cfg)
+        if key != self._codex_catalog_key:
+            self._codex_catalog_key = key
+            self._codex_models = None
+            self._codex_configured_model = ""
+            if cfg.uses_codex:
+                model = cfg.selected_codex_model
+                self.codex_model_combo.blockSignals(True)
+                self.codex_model_combo.clear()
+                self.codex_model_combo.addItem("Codex default", "")
+                if model:
+                    self.codex_model_combo.addItem(model, model)
+                    self.codex_model_combo.setCurrentIndex(1)
+                self.codex_model_combo.blockSignals(False)
+                self._sync_codex_efforts()
+                self._refresh_codex_models()
+
+    def _on_connection_changed(self, index):
+        selection = self.connection_combo.itemData(index)
+        if not selection:
+            return
+        cfg = get_config()
+        if selection.startswith("provider:"):
+            cfg.chat_backend = "provider"
+            cfg.active_profile = selection[len("provider:"):]
+        else:
+            cfg.chat_backend = selection
+        save_current_config()
+        notify_config_changed()
+
     def _refresh_codex_models(self):
-        if self._codex_models_worker is not None:
+        cfg = get_config()
+        key = self._codex_key(cfg)
+        if key is None or self._codex_models_worker is not None:
+            return
+        if cfg.chat_backend == "codex_api" and not cfg.codex_api_key:
+            self.codex_model_combo.setToolTip("Configure the Codex API key in Settings.")
             return
         self._codex_refresh_btn.setEnabled(False)
         self._codex_refresh_btn.setText("…")
-        worker = _CodexModelsWorker(self)
+        worker = _CodexModelsWorker(self, key)
         self._codex_models_worker = worker
         worker.models_ready.connect(self._on_codex_models)
         worker.error_occurred.connect(self._on_codex_models_error)
@@ -1960,9 +2028,11 @@ class ChatDockWidget(QDockWidget):
 
     @Slot(object, str)
     def _on_codex_models(self, models, configured_model):
+        if self._codex_models_worker.key != self._codex_key(get_config()):
+            return
         self._codex_models = models
         self._codex_configured_model = configured_model
-        selected = get_config().codex_model
+        selected = get_config().selected_codex_model
         self.codex_model_combo.blockSignals(True)
         self.codex_model_combo.clear()
         self.codex_model_combo.addItem("Codex default", "")
@@ -1976,11 +2046,13 @@ class ChatDockWidget(QDockWidget):
             self.codex_model_combo.addItem(f"{selected} (not listed)", selected)
         self.codex_model_combo.setCurrentIndex(self.codex_model_combo.findData(selected))
         self.codex_model_combo.blockSignals(False)
-        self.codex_model_combo.setToolTip("Select a model available to your Codex subscription.")
+        self.codex_model_combo.setToolTip("Select a model available for the selected Codex access method.")
         self._sync_codex_efforts()
 
     @Slot(str)
     def _on_codex_models_error(self, error):
+        if self._codex_models_worker.key != self._codex_key(get_config()):
+            return
         self.codex_model_combo.setToolTip(error)
         self._append_html(render_message("system", f"Could not refresh Codex models: {error}"))
 
@@ -1991,21 +2063,24 @@ class ChatDockWidget(QDockWidget):
         self._codex_refresh_btn.setText("↻")
         self._codex_refresh_btn.setEnabled(not self._turn_open)
         if worker is not None:
+            changed = worker.key != self._codex_key(get_config())
             worker.deleteLater()
+            if changed and not self._shutting_down:
+                self._refresh_codex_models()
 
     def _on_codex_model_changed(self, index):
         cfg = get_config()
-        cfg.codex_model = self.codex_model_combo.itemData(index) or ""
+        cfg.selected_codex_model = self.codex_model_combo.itemData(index) or ""
         if self._codex_models is None:
-            cfg.codex_reasoning_effort = ""
+            cfg.selected_codex_effort = ""
         self._sync_codex_efforts()
         save_current_config()
 
     def _sync_codex_efforts(self):
         cfg = get_config()
         combo = self.codex_effort_combo
-        selected = cfg.codex_reasoning_effort
-        model_id = cfg.codex_model or self._codex_configured_model
+        selected = cfg.selected_codex_effort
+        model_id = cfg.selected_codex_model or self._codex_configured_model
         model = next((m for m in self._codex_models or []
                       if m["model"] == model_id
                       or (not model_id and m.get("isDefault"))), None)
@@ -2027,11 +2102,11 @@ class ChatDockWidget(QDockWidget):
         combo.blockSignals(False)
         combo.setEnabled(not self._turn_open and combo.count() > 1)
         if index < 0:
-            cfg.codex_reasoning_effort = ""
+            cfg.selected_codex_effort = ""
             save_current_config()
 
     def _on_codex_effort_changed(self, index):
-        get_config().codex_reasoning_effort = self.codex_effort_combo.itemData(index) or ""
+        get_config().selected_codex_effort = self.codex_effort_combo.itemData(index) or ""
         save_current_config()
 
     def _ensure_vision_fallback(self):
@@ -2043,7 +2118,7 @@ class ChatDockWidget(QDockWidget):
         the first Act-mode message.
         """
         cfg = get_config()
-        if cfg.chat_backend == "codex" or cfg.supports_vision or not cfg.mcp_servers:
+        if cfg.uses_codex or cfg.supports_vision or not cfg.mcp_servers:
             return
         if self._vision_fallback_tool is not None:
             return
@@ -2067,7 +2142,7 @@ class ChatDockWidget(QDockWidget):
         """Enable/disable image controls based on vision capability."""
         cfg = get_config()
         # Disable only when we know there's no vision AND no fallback
-        disable = (cfg.chat_backend != "codex"
+        disable = (not cfg.uses_codex
                    and cfg.provider.vision_detected is not None
                    and not cfg.supports_vision
                    and self._vision_fallback_tool is None)
@@ -2095,7 +2170,7 @@ class ChatDockWidget(QDockWidget):
             parent = Gui.getMainWindow()
         except ImportError:
             parent = self
-        SettingsDialog(parent, codex_only=True).exec()
+        SettingsDialog(parent, tabbed=True).exec()
 
     @staticmethod
     def _config_refresh_key(cfg):
@@ -2133,6 +2208,7 @@ class ChatDockWidget(QDockWidget):
             # Disconnect old MCP servers so stale connections don't linger
             from ..mcp.manager import get_mcp_manager
             get_mcp_manager().disconnect_all()
+        self._sync_connection_controls()
         self._ensure_vision_fallback()
         self._refresh_image_controls()
 
@@ -2295,7 +2371,7 @@ class ChatDockWidget(QDockWidget):
         # provider-wide flag with per-model detection from /api/show — so an
         # Ollama embedding/reranker accidentally selected as the main model
         # won't get tools sent to it.
-        codex = cfg.chat_backend == "codex"
+        codex = cfg.uses_codex
         optimize_caching = not codex and cfg.optimize_prompt_caching
         use_tools = cfg.enable_tools and mode == "act" and (codex or cfg.supports_tools)
         filter_names = None
@@ -2443,7 +2519,7 @@ class ChatDockWidget(QDockWidget):
         self._turn_start = len(conversation.messages)
         self._turn_mode = get_config().mode
         self._turn_open = True
-        worker_type = _CodexWorker if get_config().chat_backend == "codex" else _LLMWorker
+        worker_type = _CodexWorker if get_config().uses_codex else _LLMWorker
         self._worker = worker_type(conversation, system_prompt, parent=self,
                                    **worker_kwargs)
         # Bound dock methods only: a QObject receiver gets its slots queued
@@ -2971,7 +3047,7 @@ class ChatDockWidget(QDockWidget):
         from ..core.system_prompt import build_system_prompt
         mode = get_config().mode
         cfg = get_config()
-        codex = cfg.chat_backend == "codex"
+        codex = cfg.uses_codex
         optimize_caching = not codex and cfg.optimize_prompt_caching
         system_prompt = build_system_prompt(
             mode=mode, override=cfg.system_prompt_override,
@@ -3217,6 +3293,7 @@ class ChatDockWidget(QDockWidget):
         self.send_btn.setEnabled(True)
         self.input_edit.setReadOnly(loading)
         self._settings_btn.setEnabled(not loading)
+        self.connection_combo.setEnabled(not loading)
         self.codex_model_combo.setEnabled(not loading)
         self.codex_effort_combo.setEnabled(not loading and self.codex_effort_combo.count() > 1)
         self._codex_refresh_btn.setEnabled(not loading and self._codex_models_worker is None)

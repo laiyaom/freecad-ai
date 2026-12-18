@@ -5,7 +5,7 @@ import os
 import secrets
 from datetime import datetime
 
-from ..compat import QtWidgets, QtGui
+from ..compat import QtWidgets, QtGui, QtCore
 from ...agent_recipes import (
     TOKEN_ENV_REF, TOKEN_ENV_VAR, dialable_url, generic_snippets,
     launch_line, render_command, reset_recipes, uses_env_token,
@@ -39,6 +39,7 @@ QTableWidget = QtWidgets.QTableWidget
 QTableWidgetItem = QtWidgets.QTableWidgetItem
 
 QListWidget = QtWidgets.QListWidget
+QListWidgetItem = QtWidgets.QListWidgetItem
 QPlainTextEdit = QtWidgets.QPlainTextEdit
 QMessageBox = QtWidgets.QMessageBox
 
@@ -52,8 +53,9 @@ def _config_dir():
 class McpPage(SettingsPage):
     """MCP servers the workbench connects to, and the built-in MCP server."""
 
-    def __init__(self, parent=None, *, codex_only=False):
+    def __init__(self, parent=None, *, codex_only=False, compact=False):
         super().__init__(parent)
+        self._compact = compact = compact or codex_only
         self._mcp_configs = []
         self._agent_recipes = []        # raw config value, saved as-is
         self._agent_valid = []          # the entries the combo shows
@@ -65,7 +67,11 @@ class McpPage(SettingsPage):
         mcp_layout = QVBoxLayout()
 
         self.mcp_list = QListWidget()
-        self.mcp_list.setMaximumHeight(100)
+        self.mcp_list.setMaximumHeight(300 if compact else 100)
+        if compact:
+            self.mcp_list.setWordWrap(True)
+            self.mcp_list.setResizeMode(QtWidgets.QListView.Adjust)
+            self.mcp_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         mcp_layout.addWidget(self.mcp_list)
 
         self.mcp_list.itemDoubleClicked.connect(self._edit_mcp_server)
@@ -73,17 +79,18 @@ class McpPage(SettingsPage):
         mcp_btn_layout = QHBoxLayout()
         add_mcp_btn = QPushButton(translate("SettingsDialog", "Add..."))
         add_mcp_btn.clicked.connect(self._add_mcp_server)
-        mcp_btn_layout.addWidget(add_mcp_btn)
+        mcp_btn_layout.addWidget(add_mcp_btn, 1 if compact else 0)
 
         edit_mcp_btn = QPushButton(translate("SettingsDialog", "Edit..."))
         edit_mcp_btn.clicked.connect(self._edit_mcp_server)
-        mcp_btn_layout.addWidget(edit_mcp_btn)
+        mcp_btn_layout.addWidget(edit_mcp_btn, 1 if compact else 0)
 
         remove_mcp_btn = QPushButton(translate("SettingsDialog", "Remove"))
         remove_mcp_btn.clicked.connect(self._remove_mcp_server)
-        mcp_btn_layout.addWidget(remove_mcp_btn)
+        mcp_btn_layout.addWidget(remove_mcp_btn, 1 if compact else 0)
 
-        mcp_btn_layout.addStretch()
+        if not codex_only:
+            mcp_btn_layout.addStretch()
         mcp_layout.addLayout(mcp_btn_layout)
 
         mcp_group.setLayout(mcp_layout)
@@ -427,7 +434,10 @@ class McpPage(SettingsPage):
         self.mcp_list.clear()
         self._mcp_configs = [dict(e) for e in cfg.mcp_servers]
         for entry in self._mcp_configs:
-            self.mcp_list.addItem(self._mcp_list_label(entry))
+            item = QListWidgetItem(self._mcp_list_label(entry))
+            if self._compact:
+                item.setToolTip(item.text())
+            self.mcp_list.addItem(item)
         self.mcp_server_host_edit.setText(cfg.mcp_server_host)
         self.mcp_server_port_edit.setText(str(cfg.mcp_server_port))
         self.mcp_server_allowed_hosts_edit.setText(
@@ -534,7 +544,10 @@ class McpPage(SettingsPage):
             if not hasattr(self, "_mcp_configs"):
                 self._mcp_configs = []
             self._mcp_configs.append(entry)
-            self.mcp_list.addItem(self._mcp_list_label(entry))
+            item = QListWidgetItem(self._mcp_list_label(entry))
+            if self._compact:
+                item.setToolTip(item.text())
+            self.mcp_list.addItem(item)
 
     def _edit_mcp_server(self):
         """Edit the selected MCP server configuration."""

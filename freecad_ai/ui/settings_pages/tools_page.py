@@ -28,9 +28,10 @@ _RERANK_METHODS = ["off", "keyword", "llm"]
 class ToolsPage(SettingsPage):
     """Tool Reranking, User Tools, Skills, Hooks, and Editor groups."""
 
-    def __init__(self, parent=None, *, codex_only=False):
+    def __init__(self, parent=None, *, codex_only=False, compact=False):
         super().__init__(parent)
         self._codex_only = codex_only
+        self._compact = compact = compact or codex_only
         self._user_tool_files = []
         self._skills_status = []
         self.host_can_close = lambda: True
@@ -95,30 +96,35 @@ class ToolsPage(SettingsPage):
 
         self.user_tools_list = QListWidget()
         self.user_tools_list.setMaximumHeight(100)
+        if compact:
+            self.user_tools_list.setWordWrap(True)
+            self.user_tools_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            self.user_tools_list.setResizeMode(QtWidgets.QListView.Adjust)
         user_tools_layout.addWidget(self.user_tools_list)
 
         ut_btn_layout = QHBoxLayout()
         ut_new_btn = QPushButton(translate("SettingsDialog", "New..."))
         ut_new_btn.clicked.connect(self._new_user_tool)
-        ut_btn_layout.addWidget(ut_new_btn)
+        ut_btn_layout.addWidget(ut_new_btn, 1 if compact else 0)
 
         ut_add_btn = QPushButton(translate("SettingsDialog", "Add..."))
         ut_add_btn.clicked.connect(self._add_user_tool)
-        ut_btn_layout.addWidget(ut_add_btn)
+        ut_btn_layout.addWidget(ut_add_btn, 1 if compact else 0)
 
         ut_edit_btn = QPushButton(translate("SettingsDialog", "Edit..."))
         ut_edit_btn.clicked.connect(self._edit_user_tool)
-        ut_btn_layout.addWidget(ut_edit_btn)
+        ut_btn_layout.addWidget(ut_edit_btn, 1 if compact else 0)
 
         ut_remove_btn = QPushButton(translate("SettingsDialog", "Remove"))
         ut_remove_btn.clicked.connect(self._remove_user_tool)
-        ut_btn_layout.addWidget(ut_remove_btn)
+        ut_btn_layout.addWidget(ut_remove_btn, 1 if compact else 0)
 
         ut_reload_btn = QPushButton(translate("SettingsDialog", "Reload"))
         ut_reload_btn.clicked.connect(self._reload_user_tools)
-        ut_btn_layout.addWidget(ut_reload_btn)
+        ut_btn_layout.addWidget(ut_reload_btn, 1 if compact else 0)
 
-        ut_btn_layout.addStretch()
+        if not codex_only:
+            ut_btn_layout.addStretch()
         user_tools_layout.addLayout(ut_btn_layout)
 
         self.scan_macros_cb = QCheckBox(
@@ -134,7 +140,12 @@ class ToolsPage(SettingsPage):
         skills_layout = QVBoxLayout()
 
         self.skills_list = QListWidget()
-        self.skills_list.setMaximumHeight(120)
+        self.skills_list.setMaximumHeight(260 if compact else 120)
+        if compact:
+            self.skills_list.setWordWrap(True)
+            self.skills_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            self.skills_list.setResizeMode(QtWidgets.QListView.Adjust)
+            self.skills_list.setSpacing(3)
         skills_layout.addWidget(self.skills_list)
         self.skills_list.currentRowChanged.connect(
             lambda _: self._update_skills_reset_btn())
@@ -163,6 +174,9 @@ class ToolsPage(SettingsPage):
         extra_row = QHBoxLayout()
         self.extra_skill_dirs_edit = QPlainTextEdit()
         self.extra_skill_dirs_edit.setMaximumHeight(60)
+        if compact:
+            self.extra_skill_dirs_edit.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            self.extra_skill_dirs_edit.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
         extra_row.addWidget(self.extra_skill_dirs_edit)
         extra_browse_btn = QPushButton(translate("SettingsDialog", "Browse\u2026"))
         extra_browse_btn.clicked.connect(self._browse_extra_skill_dir)
@@ -314,7 +328,10 @@ class ToolsPage(SettingsPage):
             if fname in disabled:
                 label = f"(disabled) {label}"
 
-            self.user_tools_list.addItem(QListWidgetItem(label))
+            item = QListWidgetItem(label)
+            if self._compact:
+                item.setToolTip(label)
+            self.user_tools_list.addItem(item)
 
     def _add_user_tool(self):
         """Open file picker and copy selected file to user tools dir."""
@@ -644,11 +661,19 @@ class ToolsPage(SettingsPage):
 
             label = f"{icon} {name} ({tag})"
             if desc:
-                label += f" — {desc[:80]}"
+                if self._compact:
+                    preview = desc if len(desc) <= 96 else desc[:93].rsplit(" ", 1)[0] + "…"
+                    label += f"\n{preview}"
+                else:
+                    label += f" — {desc[:80]}"
             item = QListWidgetItem(label)
+            tooltip = desc if self._compact else ""
             if info.get("compatibility"):
-                item.setToolTip(translate("SettingsDialog", "Compatibility: ")
-                                + info["compatibility"])
+                compatibility = (translate("SettingsDialog", "Compatibility: ")
+                                 + info["compatibility"])
+                tooltip = "\n\n".join(filter(None, (tooltip, compatibility)))
+            if tooltip:
+                item.setToolTip(tooltip)
             self.skills_list.addItem(item)
 
         self._update_skills_reset_btn()

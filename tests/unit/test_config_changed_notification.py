@@ -49,6 +49,7 @@ def _panel(cfg):
         _mcp_connected=True,
         _ensure_vision_fallback=MagicMock(),
         _refresh_image_controls=MagicMock(),
+        _sync_connection_controls=MagicMock(),
     )
 
 

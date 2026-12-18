@@ -1,6 +1,6 @@
 """Behavior page: Limits, Behavior, Saved Files, and System Prompt."""
 
-from ..compat import QtWidgets, QtCore
+from ..compat import QtWidgets, QtCore, QtGui
 from ...i18n import translate
 from .base import SettingsPage
 
@@ -28,16 +28,17 @@ def _index(values, value, default=0):
 class BehaviorPage(SettingsPage):
     """Limits, Behavior, Saved Files, and System Prompt groups."""
 
-    def __init__(self, parent=None, *, codex_only=False):
+    def __init__(self, parent=None, *, codex_only=False, compact=False):
         super().__init__(parent)
         self._last_default_prompt = ""
-        self._codex_only = codex_only
+        self._has_mode = compact or codex_only
+        compact = self._has_mode
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
         # Limits group — the fixed fields formerly under Model Parameters
-        limits_group = QGroupBox(translate("SettingsDialog", "Limits"))
+        limits_group = QGroupBox(translate("SettingsDialog", "API Provider Limits" if compact else "Limits"))
         fixed_layout = QFormLayout()
 
         self.max_tokens_spin = QSpinBox()
@@ -91,39 +92,56 @@ class BehaviorPage(SettingsPage):
                       "Raise it for heavy operations on large/detailed models "
                       "(e.g. scaling). Default: 30.")
         )
-        fixed_layout.addRow(
-            translate("SettingsDialog", "Code execution timeout:"),
-            self.execution_timeout_spin)
+        if not compact:
+            fixed_layout.addRow(
+                translate("SettingsDialog", "Code execution timeout:"),
+                self.execution_timeout_spin)
 
         limits_group.setLayout(fixed_layout)
-        layout.addWidget(limits_group)
+        if not compact or codex_only:
+            layout.addWidget(limits_group)
 
         # Behavior group
         behavior_group = QGroupBox(translate("SettingsDialog", "Behavior"))
         behavior_layout = QVBoxLayout()
 
-        if codex_only:
-            mode_layout = QHBoxLayout()
-            mode_layout.addWidget(QLabel(translate("SettingsDialog", "CAD mode:")))
+        if compact:
+            form = QFormLayout()
+            form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+            form.setLabelAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+            form.setHorizontalSpacing(16)
+            form.setVerticalSpacing(10)
             self.mode_combo = QComboBox()
             self.mode_combo.addItems([
                 translate("SettingsDialog", "Plan"),
                 translate("SettingsDialog", "Act"),
             ])
             self.mode_combo.setToolTip(translate(
-                "SettingsDialog", "Plan: review suggestions. Act: allow Codex to use CAD tools."))
-            mode_layout.addWidget(self.mode_combo)
-            mode_layout.addStretch()
-            behavior_layout.addLayout(mode_layout)
+                "SettingsDialog", "Plan: review suggestions. Act: allow the assistant to use CAD tools."))
+            form.addRow(translate("SettingsDialog", "CAD mode:"), self.mode_combo)
+            form.addRow(translate("SettingsDialog", "Code execution timeout:"),
+                        self.execution_timeout_spin)
+            behavior_layout.addLayout(form)
+            behavior_layout.setSpacing(10)
+            if codex_only:
+                limits_group.hide()
 
         self.enable_tools_check = QCheckBox(
-            translate("SettingsDialog", "Use tool calling (uncheck to fall back to code generation)")
+            translate("SettingsDialog", "Enable CAD tool calls" if compact else
+                      "Use tool calling (uncheck to fall back to code generation)")
         )
+        if compact:
+            self.enable_tools_check.setToolTip(translate(
+                "SettingsDialog", "Use tool calling (uncheck to fall back to code generation)"))
         behavior_layout.addWidget(self.enable_tools_check)
 
         self.auto_execute_check = QCheckBox(
-            translate("SettingsDialog", "Auto-execute code in Act mode (skip confirmation dialog)")
+            translate("SettingsDialog", "Auto-execute code in Act mode" if compact else
+                      "Auto-execute code in Act mode (skip confirmation dialog)")
         )
+        if compact:
+            self.auto_execute_check.setToolTip(translate(
+                "SettingsDialog", "Auto-execute code in Act mode (skip confirmation dialog)"))
         behavior_layout.addWidget(self.auto_execute_check)
 
         self.keep_dock_check = QCheckBox(
@@ -233,8 +251,6 @@ class BehaviorPage(SettingsPage):
         behavior_layout.addWidget(self.log_usage_check)
 
         # Viewport capture settings
-        viewport_layout = QHBoxLayout()
-        viewport_layout.addWidget(QLabel(translate("SettingsDialog", "Viewport capture:")))
         self.viewport_capture_combo = QComboBox()
         self.viewport_capture_combo.addItems([
             translate("SettingsDialog", "Off"),
@@ -247,34 +263,45 @@ class BehaviorPage(SettingsPage):
                       "Every Message: Capture screenshot with each message\n"
                       "After Changes: Capture after tool calls modify the document")
         )
-        viewport_layout.addWidget(self.viewport_capture_combo)
-        viewport_layout.addStretch()
-        behavior_layout.addLayout(viewport_layout)
-
-        resolution_layout = QHBoxLayout()
-        resolution_layout.addWidget(QLabel(translate("SettingsDialog", "Capture resolution:")))
         self.viewport_resolution_combo = QComboBox()
         self.viewport_resolution_combo.addItems([
             translate("SettingsDialog", "Low (400x300)"),
             translate("SettingsDialog", "Medium (800x600)"),
             translate("SettingsDialog", "High (1280x960)"),
         ])
-        resolution_layout.addWidget(self.viewport_resolution_combo)
-        resolution_layout.addStretch()
-        behavior_layout.addLayout(resolution_layout)
-
-        if codex_only:
-            for field in (self.max_tokens_spin, self.context_window_spin,
-                          self.max_tool_turns_spin):
-                fixed_layout.labelForField(field).hide()
-                field.hide()
-            for widget in (thinking_label, self.thinking_combo,
-                           self.strip_thinking_check, self.preserve_reasoning_check,
-                           self.prompt_cache_check, self.log_usage_check):
-                widget.hide()
+        if compact:
+            form.addRow(translate("SettingsDialog", "Viewport capture:"),
+                        self.viewport_capture_combo)
+            form.addRow(translate("SettingsDialog", "Capture resolution:"),
+                        self.viewport_resolution_combo)
+            for field in (self.mode_combo, self.execution_timeout_spin,
+                          self.viewport_capture_combo, self.viewport_resolution_combo):
+                field.setMinimumWidth(180)
+                field.setMaximumWidth(240)
+            if codex_only:
+                for field in (self.max_tokens_spin, self.context_window_spin,
+                              self.max_tool_turns_spin):
+                    fixed_layout.labelForField(field).hide()
+                    field.hide()
+                for widget in (thinking_label, self.thinking_combo,
+                               self.strip_thinking_check, self.preserve_reasoning_check,
+                               self.prompt_cache_check, self.log_usage_check):
+                    widget.hide()
+        else:
+            for label, field in (
+                (translate("SettingsDialog", "Viewport capture:"), self.viewport_capture_combo),
+                (translate("SettingsDialog", "Capture resolution:"), self.viewport_resolution_combo),
+            ):
+                row = QHBoxLayout()
+                row.addWidget(QLabel(label))
+                row.addWidget(field)
+                row.addStretch()
+                behavior_layout.addLayout(row)
 
         behavior_group.setLayout(behavior_layout)
         layout.addWidget(behavior_group)
+        if compact and not codex_only:
+            layout.addWidget(limits_group)
 
         # Saved files: retention rules applied on the next save of each kind
         # (config.prune_oldest_files). 0 disables a rule, which is the
@@ -346,9 +373,13 @@ class BehaviorPage(SettingsPage):
         prompt_btn_layout = QHBoxLayout()
         self.prompt_reset_btn = QPushButton(translate("SettingsDialog", "Reset to Default"))
         self.prompt_reset_btn.clicked.connect(self._reset_system_prompt)
-        prompt_btn_layout.addWidget(self.prompt_reset_btn)
-        prompt_btn_layout.addStretch()
-        prompt_layout.addLayout(prompt_btn_layout)
+        if compact:
+            prompt_btn_layout.addStretch()
+            prompt_btn_layout.addWidget(self.prompt_reset_btn)
+        else:
+            prompt_btn_layout.addWidget(self.prompt_reset_btn)
+            prompt_btn_layout.addStretch()
+            prompt_layout.addLayout(prompt_btn_layout)
 
         self.system_prompt_edit = QPlainTextEdit()
         self.system_prompt_edit.setMinimumHeight(120)
@@ -358,6 +389,9 @@ class BehaviorPage(SettingsPage):
                       "Custom system prompt instructions. "
                       "Dynamic sections (document state, skills, AGENTS.md) "
                       "are always appended automatically."))
+        if compact:
+            self.system_prompt_edit.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            self.system_prompt_edit.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
         prompt_layout.addWidget(self.system_prompt_edit)
         prompt_note = QLabel(translate(
             "SettingsDialog",
@@ -366,12 +400,14 @@ class BehaviorPage(SettingsPage):
             "and missing reference sections are added."))
         prompt_note.setWordWrap(True)
         prompt_layout.addWidget(prompt_note)
+        if compact:
+            prompt_layout.addLayout(prompt_btn_layout)
 
         prompt_group.setLayout(prompt_layout)
         layout.addWidget(prompt_group)
 
     def _show(self, cfg, label):
-        if self._codex_only:
+        if self._has_mode:
             self.mode_combo.setCurrentIndex(_index(_MODE, cfg.mode))
         self.max_tokens_spin.setValue(cfg.max_tokens)
         self.context_window_spin.setValue(cfg.context_window)
@@ -429,7 +465,7 @@ class BehaviorPage(SettingsPage):
             "system_prompt_override": "" if text == default else text,
         }
 
-        if self._codex_only:
+        if self._has_mode:
             values["mode"] = _MODE[self.mode_combo.currentIndex()]
         return values
 
