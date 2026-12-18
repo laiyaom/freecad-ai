@@ -113,7 +113,7 @@ class FreeCADAIBehaviorPrefs(_PrefsPageBase):
 
     def _make_page(self):
         from .settings_pages.behavior_page import BehaviorPage
-        return BehaviorPage()
+        return BehaviorPage(codex_only=True)
 
 
 class FreeCADAIToolsPrefs(_PrefsPageBase):
@@ -121,7 +121,7 @@ class FreeCADAIToolsPrefs(_PrefsPageBase):
 
     def _make_page(self):
         from .settings_pages.tools_page import ToolsPage
-        page = ToolsPage()
+        page = ToolsPage(codex_only=True)
         # A host that cannot close cannot reveal the docked editor, so
         # Edit/New open externally instead of prompting.
         page.host_can_close = self._host_can_close
@@ -133,4 +133,4 @@ class FreeCADAIMcpPrefs(_PrefsPageBase):
 
     def _make_page(self):
         from .settings_pages.mcp_page import McpPage
-        return McpPage()
+        return McpPage(codex_only=True)

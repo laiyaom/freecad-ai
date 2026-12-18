@@ -589,6 +589,8 @@ class AppConfig:
     # here; it is skipped at run time, so switching the active profile
     # never rewrites this list.
     fallback_profiles: list = field(default_factory=list)
+    chat_backend: str = "provider"  # desktop chat migrates this to Codex
+    codex_model: str = ""  # empty = local Codex default
     mode: str = "plan"  # "plan" or "act"
     max_tokens: int = 4096
     context_window: int = 64000  # tokens — compaction triggers above this

@@ -20,6 +20,9 @@ def execute(args: str) -> dict:
     except ImportError as e:
         return {"error": f"Import failed: {e}"}
 
+    if get_config().chat_backend == "codex":
+        return {"error": "Skill optimization requires a separate API model and is unavailable in the Codex subscription chat."}
+
     # Discover available skills
     registry = SkillsRegistry()
     available = [s.name for s in registry.get_available()]

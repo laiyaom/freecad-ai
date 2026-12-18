@@ -15,6 +15,7 @@ QPushButton = QtWidgets.QPushButton
 QLabel = QtWidgets.QLabel
 QPlainTextEdit = QtWidgets.QPlainTextEdit
 
+_MODE = ["plan", "act"]
 _THINKING = ["off", "on", "extended"]
 _CAPTURE = ["off", "every_message", "after_changes"]
 _RESOLUTION = ["low", "medium", "high"]
@@ -27,9 +28,10 @@ def _index(values, value, default=0):
 class BehaviorPage(SettingsPage):
     """Limits, Behavior, Saved Files, and System Prompt groups."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, codex_only=False):
         super().__init__(parent)
         self._last_default_prompt = ""
+        self._codex_only = codex_only
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -100,6 +102,20 @@ class BehaviorPage(SettingsPage):
         behavior_group = QGroupBox(translate("SettingsDialog", "Behavior"))
         behavior_layout = QVBoxLayout()
 
+        if codex_only:
+            mode_layout = QHBoxLayout()
+            mode_layout.addWidget(QLabel(translate("SettingsDialog", "CAD mode:")))
+            self.mode_combo = QComboBox()
+            self.mode_combo.addItems([
+                translate("SettingsDialog", "Plan"),
+                translate("SettingsDialog", "Act"),
+            ])
+            self.mode_combo.setToolTip(translate(
+                "SettingsDialog", "Plan: review suggestions. Act: allow Codex to use CAD tools."))
+            mode_layout.addWidget(self.mode_combo)
+            mode_layout.addStretch()
+            behavior_layout.addLayout(mode_layout)
+
         self.enable_tools_check = QCheckBox(
             translate("SettingsDialog", "Use tool calling (uncheck to fall back to code generation)")
         )
@@ -122,8 +138,8 @@ class BehaviorPage(SettingsPage):
 
         # Thinking mode
         thinking_layout = QHBoxLayout()
-        thinking_layout.addWidget(QLabel(
-            translate("SettingsDialog", "Thinking (default for profiles):")))
+        thinking_label = QLabel(translate("SettingsDialog", "Thinking (default for profiles):"))
+        thinking_layout.addWidget(thinking_label)
         self.thinking_combo = QComboBox()
         self.thinking_combo.addItems([
             translate("SettingsDialog", "Off"),
@@ -247,6 +263,16 @@ class BehaviorPage(SettingsPage):
         resolution_layout.addStretch()
         behavior_layout.addLayout(resolution_layout)
 
+        if codex_only:
+            for field in (self.max_tokens_spin, self.context_window_spin,
+                          self.max_tool_turns_spin):
+                fixed_layout.labelForField(field).hide()
+                field.hide()
+            for widget in (thinking_label, self.thinking_combo,
+                           self.strip_thinking_check, self.preserve_reasoning_check,
+                           self.prompt_cache_check, self.log_usage_check):
+                widget.hide()
+
         behavior_group.setLayout(behavior_layout)
         layout.addWidget(behavior_group)
 
@@ -310,6 +336,8 @@ class BehaviorPage(SettingsPage):
 
         files_group.setLayout(files_layout)
         layout.addWidget(files_group)
+        if codex_only:
+            files_group.hide()
 
         # System prompt
         prompt_group = QGroupBox(translate("SettingsDialog", "System Prompt"))
@@ -343,6 +371,8 @@ class BehaviorPage(SettingsPage):
         layout.addWidget(prompt_group)
 
     def _show(self, cfg, label):
+        if self._codex_only:
+            self.mode_combo.setCurrentIndex(_index(_MODE, cfg.mode))
         self.max_tokens_spin.setValue(cfg.max_tokens)
         self.context_window_spin.setValue(cfg.context_window)
         self.max_tool_turns_spin.setValue(cfg.max_tool_turns)
@@ -374,7 +404,7 @@ class BehaviorPage(SettingsPage):
         # its baseline and writes nothing at all.
         text = self.system_prompt_edit.toPlainText().strip()
         default = self._get_default_prompt_text().strip()
-        return {
+        values = {
             "max_tokens": self.max_tokens_spin.value(),
             "context_window": self.context_window_spin.value(),
             "max_tool_turns": self.max_tool_turns_spin.value(),
@@ -398,6 +428,10 @@ class BehaviorPage(SettingsPage):
             "max_retention_age_days": self.retention_days_spin.value(),
             "system_prompt_override": "" if text == default else text,
         }
+
+        if self._codex_only:
+            values["mode"] = _MODE[self.mode_combo.currentIndex()]
+        return values
 
     def after_save(self, cfg):
         # The menu's "Keep Chat Panel Open" tick mirrors this flag, and

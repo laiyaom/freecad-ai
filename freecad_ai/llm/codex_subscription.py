@@ -1,0 +1,217 @@
+"""ChatGPT-authenticated Codex App Server transport for the chat dock."""
+
+import json
+import os
+import queue
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+
+
+class CodexInterrupted(Exception):
+    """The user stopped the running turn."""
+
+
+def _codex_executable():
+    # Match the Codex Desktop catalog when ChatGPT ships its own CLI on macOS.
+    bundle_cli = "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+    for applications in ("/Applications", os.path.expanduser("~/Applications")):
+        path = os.path.join(applications, bundle_cli)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    # FreeCAD launched from Finder does not inherit the interactive shell PATH.
+    path = shutil.which("codex")
+    if path:
+        return path
+    for path in ("/opt/homebrew/bin/codex", "/usr/local/bin/codex",
+                 os.path.expanduser("~/.local/bin/codex")):
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    raise RuntimeError("Codex CLI was not found. Install Codex and run 'codex login'.")
+
+
+def conversation_input(messages):
+    """Replay the dock's saved history in an ephemeral Codex thread."""
+    items = []
+    for message in messages:
+        role = message["role"]
+        content = message.get("content") or ""
+        items.append({"type": "text", "text": f"[{role}]"})
+        if isinstance(content, str):
+            if content:
+                items.append({"type": "text", "text": content})
+        else:
+            for block in content:
+                if block["type"] == "text":
+                    items.append({"type": "text", "text": block["text"]})
+                elif block["type"] == "image_url":
+                    items.append({"type": "image", "url": block["image_url"]["url"]})
+        if message.get("tool_calls"):
+            items.append({"type": "text", "text": json.dumps(message["tool_calls"], ensure_ascii=False)})
+    return items
+
+
+class CodexAppServer:
+    """One isolated, cancellable stdio session per FreeCAD chat turn."""
+
+    def __init__(self, interrupted):
+        self.interrupted = interrupted
+        self._incoming = queue.Queue()
+        self._next_id = 0
+        self._process = None
+        self._workspace = None
+
+    def __enter__(self):
+        executable = _codex_executable()
+        self._workspace = tempfile.TemporaryDirectory(prefix="freecad-codex-")
+        try:
+            self._process = subprocess.Popen(
+                [executable, "app-server", "-c", "mcp_servers={}",
+                 "-c", "features.shell_tool=false", "-c", "features.plugins=false",
+                 "-c", 'web_search="disabled"'],
+                cwd=self._workspace.name, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, encoding="utf-8", bufsize=1,
+            )
+            threading.Thread(target=self._read_stdout, daemon=True).start()
+            self._request("initialize", {
+                "clientInfo": {"name": "freecad_ai", "version": "0.1.0"},
+                "capabilities": {"experimentalApi": True},
+            })
+            self._send({"method": "initialized"})
+            account = self._request("account/read", {"refreshToken": False}).get("account")
+            if not account or account.get("type") != "chatgpt":
+                raise RuntimeError("Codex is not signed in with ChatGPT. Run 'codex login' and choose ChatGPT sign-in.")
+            return self
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+
+    def __exit__(self, *_):
+        if self._process is not None:
+            if self._process.poll() is None:
+                self._process.terminate()
+                try:
+                    self._process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    self._process.kill()
+                    self._process.wait()
+            self._process.stdin.close()
+            self._process.stdout.close()
+        if self._workspace is not None:
+            self._workspace.cleanup()
+
+    def _read_stdout(self):
+        try:
+            for line in self._process.stdout:
+                self._incoming.put(json.loads(line))
+        except (ValueError, OSError):
+            pass
+        finally:
+            self._incoming.put(None)
+
+    def _send(self, message):
+        self._process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+        self._process.stdin.flush()
+
+    def _receive(self, deadline):
+        while True:
+            if self.interrupted():
+                raise CodexInterrupted()
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Codex App Server timed out.")
+            try:
+                message = self._incoming.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if message is None:
+                raise RuntimeError("Codex App Server exited unexpectedly.")
+            return message
+
+    def _request(self, method, params):
+        self._next_id += 1
+        request_id = self._next_id
+        self._send({"id": request_id, "method": method, "params": params})
+        deadline = time.monotonic() + 60
+        while True:
+            message = self._receive(deadline)
+            if "method" in message and "id" in message:
+                self._reject(message)
+            elif message.get("id") == request_id:
+                if "error" in message:
+                    raise RuntimeError(f"Codex {method}: {message['error'].get('message', 'Request failed')}")
+                return message["result"]
+
+    def _reject(self, message):
+        self._send({"id": message["id"], "error": {
+            "code": -32601, "message": "This operation is unavailable in the FreeCAD chat panel."}})
+
+    def list_models(self):
+        models = []
+        cursor = None
+        while True:
+            page = self._request("model/list", {
+                "modelProvider": "openai", "includeHidden": False, "cursor": cursor,
+            })
+            models.extend(model for model in page["data"] if not model.get("hidden"))
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return models
+
+    def turn(self, instructions, messages, tools, on_text, on_tool, *, model=""):
+        dynamic_tools = [{"type": "function", "name": tool["name"],
+                          "description": tool["description"], "inputSchema": tool["inputSchema"]}
+                         for tool in tools]
+        allowed = {tool["name"] for tool in dynamic_tools}
+        thread_start = self._request("thread/start", {
+            "cwd": self._workspace.name,
+            "ephemeral": True,
+            "modelProvider": "openai",
+            "model": model or None,
+            "allowProviderModelFallback": False,
+            "approvalPolicy": "never",
+            "sandbox": "read-only",
+            "environments": [],
+            "baseInstructions": instructions + "\nUse only the FreeCAD tools supplied by this client. "
+                "The conversation input includes historical messages marked by role. "
+                "Respond to the latest user message; do not repeat past operations.",
+            "dynamicTools": dynamic_tools,
+        })
+        if model and thread_start["model"] != model:
+            raise RuntimeError(f"Codex selected {thread_start['model']} instead of {model}.")
+        thread = thread_start["thread"]["id"]
+        self._next_id += 1
+        start_id = self._next_id
+        self._send({"id": start_id, "method": "turn/start", "params": {
+            "threadId": thread, "input": conversation_input(messages),
+        }})
+        while True:
+            # The deadline is an inactivity timeout, not a limit on multi-tool turns.
+            message = self._receive(time.monotonic() + 300)
+            method = message.get("method")
+            params = message.get("params", {})
+            if method == "item/tool/call" and "id" in message:
+                name, arguments = params.get("tool"), params.get("arguments")
+                if (params.get("threadId") == thread and name in allowed
+                        and isinstance(arguments, dict)):
+                    success, output = on_tool(name, arguments, params["callId"])
+                else:
+                    success, output = False, "Invalid or unavailable FreeCAD tool."
+                self._send({"id": message["id"], "result": {
+                    "success": success, "contentItems": [{"type": "inputText", "text": str(output)}],
+                }})
+            elif method and "id" in message:
+                self._reject(message)
+            elif method == "item/agentMessage/delta" and params.get("threadId") == thread:
+                on_text(params["delta"])
+            elif method == "turn/completed" and params.get("threadId") == thread:
+                turn = params["turn"]
+                if turn["status"] == "interrupted":
+                    raise CodexInterrupted()
+                if turn["status"] != "completed":
+                    raise RuntimeError((turn.get("error") or {}).get("message", "Codex turn failed."))
+                return
+            elif message.get("id") == start_id and "error" in message:
+                raise RuntimeError(message["error"].get("message", "Codex could not start the turn."))

@@ -342,7 +342,7 @@ def test_autostart_hook_runs_under_freecad_exec(initgui, ticks, monkeypatch):
 
     source = (PROJECT_ROOT / "InitGui.py").read_text()
     exec(compile(source, "InitGui.py", "exec"), {}, {})
-    assert len(scheduled) == 1
+    assert len(scheduled) == 2
     scheduled[0]()
     assert len(calls) == 1
     assert ticks["FreeCADAI_ToggleMCPServer"] is True
@@ -351,7 +351,7 @@ def test_autostart_hook_runs_under_freecad_exec(initgui, ticks, monkeypatch):
 def test_initgui_fixture_arms_no_real_timer(initgui):
     """Exec'ing InitGui.py must not leave a real QTimer behind: it fired
     the autostart hook inside a later test's processEvents() (#139)."""
-    assert len(initgui["_SCHEDULED"]) == 1
+    assert len(initgui["_SCHEDULED"]) == 2
 
 
 def test_autostart_hook_never_raises_into_the_event_loop(
@@ -367,3 +367,19 @@ def test_autostart_hook_never_raises_into_the_event_loop(
                         lambda m: warned.append(m))
     initgui["_SCHEDULED"][0]()          # must not raise
     assert "config exploded" in "".join(warned)
+
+
+def test_chat_panel_restores_when_keep_open_enabled(initgui, monkeypatch):
+    from freecad_ai.config import get_config
+    from freecad_ai.ui import chat_widget
+
+    cfg = get_config()
+    shown = []
+    monkeypatch.setattr(chat_widget, "get_chat_dock",
+                        lambda: types.SimpleNamespace(show=lambda: shown.append(True)))
+    monkeypatch.setattr(cfg, "keep_dock_on_workbench_switch", False)
+    initgui["_SCHEDULED"][1]()
+    assert shown == []
+    cfg.keep_dock_on_workbench_switch = True
+    initgui["_SCHEDULED"][1]()
+    assert shown == [True]

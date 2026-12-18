@@ -24,11 +24,11 @@ from .settings_pages import BehaviorPage, McpPage, ProviderPage, ToolsPage
 class SettingsDialog(QDialog):
     """Configuration dialog for FreeCAD AI."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, codex_only=False):
         super().__init__(parent)
         self.setWindowTitle(translate("SettingsDialog", "FreeCAD AI Settings"))
         self.setMinimumHeight(400)
-        self._build_ui()
+        self._build_ui(codex_only)
         # Width comes from the built layout, never a constant. The profile
         # row (combo + New/Rename/Delete) is the widest thing on the form
         # and its buttons are translated, so a hardcoded width clips the
@@ -83,7 +83,7 @@ class SettingsDialog(QDialog):
             save_current_config()
         super().done(result)
 
-    def _build_ui(self):
+    def _build_ui(self, codex_only):
         outer_layout = QVBoxLayout(self)
 
         # Scrollable content area
@@ -96,26 +96,24 @@ class SettingsDialog(QDialog):
         scroll.setWidget(scroll_widget)
         outer_layout.addWidget(scroll, 1)  # stretch factor 1 — takes available space
 
-        # LLM Provider + Utility models, Model Parameters table, and the
-        # two connection probes: shared with Edit → Preferences (#99, #101).
-        self.provider_page = ProviderPage()
-        # Kept as a name: tests and the #78 geometry check reach the
-        # profile row through it.
-        self.provider_section = self.provider_page.section
-        self.provider_page.busyChanged.connect(
-            lambda busy: (self.save_btn.setEnabled(not busy),
-                          self.cancel_btn.setEnabled(not busy)))
-        layout.addWidget(self.provider_page)
+        self.provider_page = None
+        if not codex_only:
+            self.provider_page = ProviderPage()
+            self.provider_section = self.provider_page.section
+            self.provider_page.busyChanged.connect(
+                lambda busy: (self.save_btn.setEnabled(not busy),
+                              self.cancel_btn.setEnabled(not busy)))
+            layout.addWidget(self.provider_page)
 
-        self.behavior_page = BehaviorPage()
+        self.behavior_page = BehaviorPage(codex_only=codex_only)
         layout.addWidget(self.behavior_page)
 
-        self.tools_page = ToolsPage()
+        self.tools_page = ToolsPage(codex_only=codex_only)
         layout.addWidget(self.tools_page)
         self.tools_page.closeHostRequested.connect(
             lambda save: self._on_close_requested(save))
 
-        self.mcp_page = McpPage()
+        self.mcp_page = McpPage(codex_only=codex_only)
         layout.addWidget(self.mcp_page)
 
         # Dialog buttons (outside scroll area)
@@ -136,8 +134,8 @@ class SettingsDialog(QDialog):
         outer_layout.addLayout(btn_layout)
 
     def _pages(self):
-        return (self.provider_page, self.behavior_page, self.tools_page,
-                self.mcp_page)
+        pages = (self.behavior_page, self.tools_page, self.mcp_page)
+        return (self.provider_page,) + pages if self.provider_page is not None else pages
 
     def _load_from_config(self):
         cfg = get_config()
@@ -218,17 +216,19 @@ class SettingsDialog(QDialog):
         """OK: veto check, every page's changes, one save, one notify."""
         # Commit the visible profile widgets first, so the veto sees the
         # Base URL as typed.
-        section = self.provider_page.section
-        section.commit()
-        if not self._confirm_incomplete_profiles(section.profiles()):
-            return
+        if self.provider_page is not None:
+            section = self.provider_page.section
+            section.commit()
+            if not self._confirm_incomplete_profiles(section.profiles()):
+                return
         cfg = get_config()
         # Provider last: its #10 reranker default applies only while the
         # live config is still at factory defaults, so an explicit choice
         # the Tools page just wrote wins.
         for page in (self.behavior_page, self.tools_page, self.mcp_page,
                      self.provider_page):
-            page.apply_to(cfg)
+            if page is not None:
+                page.apply_to(cfg)
         self._remember_size()  # one write for OK, not a second in done()
         save_current_config()
         # The chat panel (and anything else showing config-derived state)

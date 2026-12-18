@@ -28,8 +28,9 @@ _RERANK_METHODS = ["off", "keyword", "llm"]
 class ToolsPage(SettingsPage):
     """Tool Reranking, User Tools, Skills, Hooks, and Editor groups."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, codex_only=False):
         super().__init__(parent)
+        self._codex_only = codex_only
         self._user_tool_files = []
         self._skills_status = []
         self.host_can_close = lambda: True
@@ -85,6 +86,8 @@ class ToolsPage(SettingsPage):
 
         rerank_group.setLayout(rerank_layout)
         layout.addWidget(rerank_group)
+        if codex_only:
+            rerank_group.hide()
 
         # User Tools group
         user_tools_group = QGroupBox(translate("SettingsDialog", "User Tools"))
@@ -203,6 +206,8 @@ class ToolsPage(SettingsPage):
 
         hooks_group.setLayout(hooks_layout)
         layout.addWidget(hooks_group)
+        if codex_only:
+            hooks_group.hide()
 
         # Editor group — affects Edit/New buttons in User Tools and Hooks above.
         editor_group = QGroupBox(translate("SettingsDialog", "Editor"))
@@ -220,6 +225,8 @@ class ToolsPage(SettingsPage):
         editor_layout.addWidget(self.use_external_editor_cb)
         editor_group.setLayout(editor_layout)
         layout.addWidget(editor_group)
+        if codex_only:
+            editor_group.hide()
 
     def _show(self, cfg, label):
         self._cfg = cfg
@@ -613,6 +620,9 @@ class ToolsPage(SettingsPage):
         self.skills_list.clear()
         self._skills_status = SkillsRegistry.get_skill_status(
             extra_dirs=self._extra_dirs_from_widget())
+        if self._codex_only:
+            self._skills_status = [info for info in self._skills_status
+                                   if info["name"] != "optimize-skill"]
 
         for info in self._skills_status:
             source = info["source"]

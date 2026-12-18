@@ -123,14 +123,6 @@ _BINARY_MAGIC = (
 # padding/margins and clips the labels of buttons in this dock.
 _STYLESHEET_CONFLICT_THEMES = frozenset({"opendark", "openlight"})
 
-# Color rules per viewport-capture mode (applied to _capture_btn).
-_CAPTURE_MODE_COLORS = {
-    "off": "",
-    "every_message": "font-weight: bold; color: #4fc3f7;",  # light blue
-    "after_changes": "font-weight: bold; color: #aed581;",  # light green
-}
-
-
 def _is_binary_content(data: bytes) -> bool:
     """Detect binary content by magic bytes and null-byte presence."""
     header = data[:8]
@@ -646,6 +638,88 @@ class _LLMWorker(QThread):
         self._tool_result_ready.unlock()
 
 
+class _CodexModelsWorker(QThread):
+    models_ready = Signal(object)
+    error_occurred = Signal(str)
+
+    def run(self):
+        from ..llm.codex_subscription import CodexAppServer, CodexInterrupted
+        try:
+            with CodexAppServer(self.isInterruptionRequested) as server:
+                models = server.list_models()
+            self.models_ready.emit(models)
+        except CodexInterrupted:
+            pass
+        except Exception as e:
+            self.error_occurred.emit(str(e))
+
+
+class _CodexWorker(_LLMWorker):
+    """Drive the same chat signals and FreeCAD tool executor via Codex."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.model = get_config().codex_model
+
+    def run(self):
+        from ..llm.codex_subscription import CodexAppServer, CodexInterrupted
+        try:
+            messages = self._work.get_messages_for_api(start_index=self.start_index,
+                                                       strip_thinking=True)
+            tools = self.registry.to_mcp_schema(self.filter_names) if self.registry else []
+            with CodexAppServer(self.isInterruptionRequested) as server:
+                server.turn(self.system_prompt, messages, tools,
+                            self._on_codex_text, self._on_codex_tool, model=self.model)
+            self._emit(self.response_finished, self._full_response)
+        except CodexInterrupted:
+            self._codex_stopped = True
+            self._full_response += "\n\n_⏹ Stopped by user._"
+            self._emit(self.response_finished, self._full_response)
+        except Exception as e:
+            logger.exception("Codex chat turn failed: %s", e)
+            self._emit(self.error_occurred, str(e))
+
+    def _on_codex_text(self, text):
+        self._full_response += text
+        self._emit(self.token_received, text)
+
+    def _on_codex_tool(self, name, arguments, call_id):
+        from ..hooks import fire_hook
+        from ..llm.codex_subscription import CodexInterrupted
+        if self.isInterruptionRequested():
+            raise CodexInterrupted()
+        turn = len(self._tool_results)
+        if self._max_tool_turns and turn >= self._max_tool_turns:
+            raise RuntimeError("Reached maximum tool call iterations")
+        self._emit(self.tool_call_started, name, call_id)
+        started = time.time()
+        hook = fire_hook("pre_tool_use", {"tool_name": name, "arguments": arguments, "turn": turn})
+        if hook.get("block"):
+            result = {"success": False, "output": "", "error": f"Blocked by hook: {hook.get('reason', '')}"}
+        elif name == "optimize_iteration" or not self.registry.get(name).main_thread:
+            tr = self.registry.execute(name, arguments)
+            result = {"success": tr.success, "output": tr.output, "error": tr.error}
+        else:
+            result = self._execute_tool_on_main_thread(name, arguments)
+        success = result.get("success", False)
+        output = result.get("output", "")
+        error = result.get("error", "")
+        text = output if success else f"Error: {error}"
+        self._tool_timeline.append({"name": name, "success": success,
+                                    "elapsed": time.time() - started, "turn": turn})
+        self._emit(self.tool_call_finished, name, call_id, success, text)
+        previous = sum(len(t["assistant_text"]) for t in self._tool_results)
+        self._tool_results.append({
+            "assistant_text": self._full_response[previous:],
+            "tool_calls": [{"id": call_id, "name": name, "arguments": arguments}],
+            "results": [{"tool_call_id": call_id, "content": text}],
+        })
+        fire_hook("post_tool_use", {"tool_name": name, "arguments": arguments,
+                                    "success": success, "output": output,
+                                    "error": error, "turn": turn})
+        return success, text
+
+
 class _CompactionWorker(QThread):
     """Background thread that summarizes older messages for context compaction."""
     finished = Signal(str)  # summary text
@@ -1017,6 +1091,7 @@ class ChatDockWidget(QDockWidget):
 
         self.conversation = Conversation()
         self._worker = None
+        self._codex_models_worker = None
         self._detached_workers = []  # stopped but still running (#104)
         self._last_worker = None     # Save Log after a detach (#104)
         self._detach_pending = {}    # detach timer -> the worker it is for
@@ -1033,7 +1108,6 @@ class ChatDockWidget(QDockWidget):
         self._anchor_connected = False
         self._tool_registry = None
         self._in_thinking = False  # Whether currently rendering thinking content
-        self._capture_mode_override = None  # Session-only viewport capture override
         self._pending_viewport_image = None  # Viewport image queued by after_changes mode
         self._mcp_connected = False
         self._vision_fallback_tool = None   # runtime-only, found after MCP connect
@@ -1045,6 +1119,12 @@ class ChatDockWidget(QDockWidget):
         # Initialize hook registry on main thread (before any worker threads)
         from ..hooks import get_hook_registry
         get_hook_registry()
+
+        # Migrate the backend selection saved by earlier builds of this fork.
+        cfg = get_config()
+        if cfg.chat_backend != "codex":
+            cfg.chat_backend = "codex"
+            save_current_config()
 
         self._build_ui()
         self._ensure_vision_fallback()
@@ -1098,10 +1178,14 @@ class ChatDockWidget(QDockWidget):
             pass
         self._refresh_input_history()
         self._register_config_listener()
+        self._refresh_codex_models()
 
     def _mark_shutdown(self):
         self._shutting_down = True
-        running = [self._worker, getattr(self, "_compaction_worker", None)]
+        model_worker = getattr(self, "_codex_models_worker", None)
+        if model_worker is not None and model_worker.isRunning():
+            model_worker.requestInterruption()
+        running = [self._worker, getattr(self, "_compaction_worker", None), model_worker]
         for worker in running + list(self._detached_workers):
             # Close and aboutToQuit both land here: keep each thread once.
             if (worker is not None and worker.isRunning()
@@ -1217,49 +1301,9 @@ class ChatDockWidget(QDockWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
 
-        # ── Header bar ──
-        header = QHBoxLayout()
-
-        title = QLabel("<b>{}</b>".format(translate("ChatDockWidget", "FreeCAD AI")))
-        header.addWidget(title)
-        header.addStretch()
-
-        # Mode toggle
-        self.mode_combo = QComboBox()
-        self.mode_combo.addItems([
-            translate("ChatDockWidget", "Plan"),
-            translate("ChatDockWidget", "Act"),
-        ])
         cfg = get_config()
-        self.mode_combo.setCurrentIndex(0 if cfg.mode == "plan" else 1)
-        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
-        header.addWidget(QLabel(translate("ChatDockWidget", "Mode:")))
-        header.addWidget(self.mode_combo)
 
-        # Viewport capture toggle
-        self._capture_btn = QPushButton(translate("ChatDockWidget", "Capture"))
-        self._capture_btn.setMaximumWidth(70)
-        self._capture_btn.setToolTip(translate("ChatDockWidget", "Viewport capture: off"))
-        self._capture_btn.clicked.connect(self._cycle_capture_mode)
-        header.addWidget(self._capture_btn)
-
-        # Dangerous-mode session toggle
-        self.danger_toggle = QtWidgets.QCheckBox(
-            translate("ChatDockWidget", "⚠ Dangerous mode"))
-        self.danger_toggle.setToolTip(
-            translate("ChatDockWidget",
-                      "Disable code safety checks and allow running macros from any path. "
-                      "Session-only — resets when FreeCAD restarts."))
-        self.danger_toggle.toggled.connect(self._on_danger_toggled)
-        header.addWidget(self.danger_toggle)
-
-        # Settings button
-        settings_btn = QPushButton(translate("ChatDockWidget", "Settings"))
-        settings_btn.setMaximumWidth(80)
-        settings_btn.clicked.connect(self._open_settings)
-        header.addWidget(settings_btn)
-
-        # ── Dangerous-mode banner (inserted before header) ──
+        # Show the safety-state banner if enabled in configuration.
         self.danger_banner = QtWidgets.QLabel(
             translate("ChatDockWidget",
                       "⚠ DANGEROUS MODE ACTIVE — safety checks disabled"))
@@ -1270,7 +1314,22 @@ class ChatDockWidget(QDockWidget):
         self.danger_banner.setVisible(False)
         layout.addWidget(self.danger_banner)
 
-        layout.addLayout(header)
+        model_layout = QHBoxLayout()
+        model_label = QLabel("Codex model:")
+        model_label.setToolTip("Uses your ChatGPT subscription via the local Codex CLI.")
+        model_layout.addWidget(model_label)
+        self.codex_model_combo = QComboBox()
+        self.codex_model_combo.addItem("Codex default", "")
+        if cfg.codex_model:
+            self.codex_model_combo.addItem(cfg.codex_model, cfg.codex_model)
+            self.codex_model_combo.setCurrentIndex(1)
+        self.codex_model_combo.currentIndexChanged.connect(self._on_codex_model_changed)
+        model_layout.addWidget(self.codex_model_combo, 1)
+        self._codex_refresh_btn = QPushButton("Refresh")
+        self._codex_refresh_btn.setToolTip("Fetch available models from the signed-in Codex account.")
+        self._codex_refresh_btn.clicked.connect(self._refresh_codex_models)
+        model_layout.addWidget(self._codex_refresh_btn)
+        layout.addLayout(model_layout)
 
         # ── Chat display ──
         self.chat_display = QTextBrowser()
@@ -1348,83 +1407,20 @@ class ChatDockWidget(QDockWidget):
         load_chat_btn.clicked.connect(self._load_chat)
         footer.addWidget(load_chat_btn)
 
-        save_log_btn = QPushButton(translate("ChatDockWidget", "Save Log"))
-        save_log_btn.setMaximumWidth(80)
-        save_log_btn.setToolTip(translate("ChatDockWidget", "Save session log for debugging"))
-        save_log_btn.clicked.connect(self._save_session_log)
-        footer.addWidget(save_log_btn)
-
-        # _capture_btn is intentionally excluded — its stylesheet is
-        # composed in _capture_btn_stylesheet() so that mode color and
-        # conflict-busting padding share a single setStyleSheet call.
-        self._theme_ui_conflict_buttons = [
-            settings_btn,
-            new_chat_btn,
-            load_chat_btn,
-            save_log_btn,
-        ]
-
         footer.addStretch()
-
-        self.token_label = QLabel(translate("ChatDockWidget", "tokens: ~0"))
-        self.token_label.setStyleSheet(f"color: {colors['thinking_text']}; font-size: 11px;")
-        footer.addWidget(self.token_label)
+        self._settings_btn = QPushButton(translate("ChatDockWidget", "Settings"))
+        self._settings_btn.clicked.connect(self._open_settings)
+        footer.addWidget(self._settings_btn)
+        self._theme_ui_conflict_buttons = [
+            self._settings_btn, new_chat_btn, load_chat_btn,
+        ]
 
         layout.addLayout(footer)
 
         self.setWidget(container)
 
-        # Sync banner/toggle with current dangerous-mode state
-        # (shows banner at startup if dangerous_skip_safety was hand-edited in config.json)
-        self._update_danger_banner()
-
-    # ── Dangerous-mode toggle ──────────────────────────────
-
-    def _on_danger_toggled(self, checked):
         from ..core.dangerous_mode import get_dangerous_mode
-        dm = get_dangerous_mode()
-        if checked:
-            box = QtWidgets.QMessageBox(self)
-            box.setIcon(QtWidgets.QMessageBox.Warning)
-            box.setWindowTitle(translate("ChatDockWidget", "Enable Dangerous mode?"))
-            box.setText(translate(
-                "ChatDockWidget",
-                "Dangerous mode disables the safety checks built into FreeCAD AI."))
-            box.setInformativeText(translate(
-                "ChatDockWidget",
-                "While active:\n"
-                "• AI-run code may call shell commands, delete files, and touch "
-                "anything your user account can.\n"
-                "• A macro with an infinite loop will FREEZE FreeCAD with no "
-                "recovery — unsaved work will be lost.\n"
-                "• Generated code runs against your live document without the "
-                "headless sandbox pre-check.\n\n"
-                "You are solely responsible for what you run. Continue?"))
-            box.setStandardButtons(
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-            box.setDefaultButton(QtWidgets.QMessageBox.No)
-            if box.exec() != QtWidgets.QMessageBox.Yes:
-                self.danger_toggle.blockSignals(True)
-                self.danger_toggle.setChecked(False)
-                self.danger_toggle.blockSignals(False)
-                return
-            dm.arm()
-        else:
-            dm.disarm()
-        self._update_danger_banner()
-
-    def _update_danger_banner(self):
-        from ..core.dangerous_mode import get_dangerous_mode
-        active = get_dangerous_mode().active
-        self.danger_banner.setVisible(active)
-        if active and not self.danger_toggle.isChecked():
-            self.danger_toggle.blockSignals(True)
-            self.danger_toggle.setChecked(True)
-            self.danger_toggle.blockSignals(False)
-        elif not active and self.danger_toggle.isChecked():
-            self.danger_toggle.blockSignals(True)
-            self.danger_toggle.setChecked(False)
-            self.danger_toggle.blockSignals(False)
+        self.danger_banner.setVisible(get_dangerous_mode().active)
 
     # ── Theme refresh on show ──────────────────────────────
 
@@ -1447,37 +1443,11 @@ class ChatDockWidget(QDockWidget):
                     "QPushButton { padding: 4px 16px; margin: 1px; }"
                 )
 
-    def _capture_btn_stylesheet(self) -> str:
-        """Build the _capture_btn stylesheet by composing capture-mode
-        color and (under conflicting themes) explicit padding.
-
-        Both rule sets are applied via a single setStyleSheet call so
-        that capture-mode cycling and theme refresh can never overwrite
-        each other's contribution.
-        """
-        mode = (
-            getattr(self, "_capture_mode_override", None)
-            or get_config().viewport_capture
-        )
-        color = _CAPTURE_MODE_COLORS.get(mode, "")
-        needs_padding = (
-            get_freecad_mode_name().casefold() in _STYLESHEET_CONFLICT_THEMES
-        )
-        if not color and not needs_padding:
-            return ""
-        rules = []
-        if needs_padding:
-            rules.append("padding: 4px 16px; margin: 1px;")
-        if color:
-            rules.append(color)
-        return "QPushButton { " + " ".join(rules) + " }"
-
     def _apply_theme(self):
         """Reapply all theme-dependent stylesheets."""
         colors = _get_theme_colors()
         theme_name = get_freecad_mode_name(force_refresh=True)
         self._resolve_stylesheet_conflict(theme_name)
-        self._capture_btn.setStyleSheet(self._capture_btn_stylesheet())
         self.chat_display.setStyleSheet(get_chat_display_stylesheet())
         self.input_edit.setStyleSheet(
             f"QTextEdit {{ background-color: {colors['chat_bg']}; color: {colors['chat_text']}; "
@@ -1494,7 +1464,6 @@ class ChatDockWidget(QDockWidget):
                 f"QPushButton {{ background-color: {colors['tool_success_border']}; color: white; "
                 f"font-weight: bold; padding: 8px 16px; }}"
             )
-        self.token_label.setStyleSheet(f"color: {colors['thinking_text']}; font-size: 11px;")
 
     # ── Input history ───────────────────────────────────────
 
@@ -1628,7 +1597,7 @@ class ChatDockWidget(QDockWidget):
 
         # Fire user_prompt_submit hook
         from ..hooks import fire_hook
-        mode = "plan" if self.mode_combo.currentIndex() == 0 else "act"
+        mode = get_config().mode
         hook_result = fire_hook("user_prompt_submit", {
             "text": text, "images": [], "mode": mode,
         })
@@ -1642,7 +1611,7 @@ class ChatDockWidget(QDockWidget):
         # Show one-time hint if vision not tested and user is sending images
         pending_images = self._attachment_strip.get_images()
         cfg = get_config()
-        if (pending_images and cfg.provider.vision_detected is None
+        if (cfg.chat_backend != "codex" and pending_images and cfg.provider.vision_detected is None
                 and not self._vision_hint_shown):
             self._vision_hint_shown = True
             self._append_html(
@@ -1662,7 +1631,7 @@ class ChatDockWidget(QDockWidget):
         references = self._attachment_strip.get_references() or None
 
         # Auto-capture viewport if configured
-        capture_mode = getattr(self, "_capture_mode_override", None) or get_config().viewport_capture
+        capture_mode = get_config().viewport_capture
         if capture_mode == "every_message":
             vp_img = self._capture_viewport_for_chat()
             if vp_img:
@@ -1683,7 +1652,8 @@ class ChatDockWidget(QDockWidget):
 
         # Check if conversation needs compaction
         cfg = get_config()
-        if self.conversation.needs_compaction(compaction_threshold(cfg)):
+        if (cfg.chat_backend != "codex"
+                and self.conversation.needs_compaction(compaction_threshold(cfg))):
             self._compact_and_send()
             return
 
@@ -1951,30 +1921,52 @@ class ChatDockWidget(QDockWidget):
             return make_image_content_block(img_bytes)
         return None
 
-    def _cycle_capture_mode(self):
-        """Cycle viewport capture mode: off -> every_message -> after_changes -> off."""
-        modes = ["off", "every_message", "after_changes"]
-        labels = {
-            "off": translate("ChatDockWidget", "Viewport capture: off"),
-            "every_message": translate("ChatDockWidget", "Viewport capture: every message"),
-            "after_changes": translate("ChatDockWidget", "Viewport capture: after changes"),
-        }
-        current = getattr(self, "_capture_mode_override", None) or get_config().viewport_capture
-        try:
-            idx = modes.index(current)
-        except ValueError:
-            idx = 0
-        next_mode = modes[(idx + 1) % len(modes)]
-        self._capture_mode_override = next_mode
-        self._capture_btn.setToolTip(labels.get(next_mode, next_mode))
-        # Visual feedback: distinct colors per active mode (composed with
-        # conflict-theme padding via _capture_btn_stylesheet()).
-        self._capture_btn.setStyleSheet(self._capture_btn_stylesheet())
+    def _refresh_codex_models(self):
+        if self._codex_models_worker is not None:
+            return
+        self._codex_refresh_btn.setEnabled(False)
+        self._codex_refresh_btn.setText("Loading…")
+        worker = _CodexModelsWorker(self)
+        self._codex_models_worker = worker
+        worker.models_ready.connect(self._on_codex_models)
+        worker.error_occurred.connect(self._on_codex_models_error)
+        worker.finished.connect(self._on_codex_models_finished)
+        worker.start()
 
-    def _on_mode_changed(self, index):
-        """Update config when mode is toggled."""
-        cfg = get_config()
-        cfg.mode = "plan" if index == 0 else "act"
+    @Slot(object)
+    def _on_codex_models(self, models):
+        selected = get_config().codex_model
+        self.codex_model_combo.blockSignals(True)
+        self.codex_model_combo.clear()
+        self.codex_model_combo.addItem("Codex default", "")
+        for model in models:
+            # The canonical model ID is the value sent to thread/start.
+            self.codex_model_combo.addItem(model["model"], model["model"])
+            self.codex_model_combo.setItemData(
+                self.codex_model_combo.count() - 1,
+                model.get("displayName", model["model"]), Qt.ToolTipRole)
+        if selected and self.codex_model_combo.findData(selected) < 0:
+            self.codex_model_combo.addItem(f"{selected} (not listed)", selected)
+        self.codex_model_combo.setCurrentIndex(self.codex_model_combo.findData(selected))
+        self.codex_model_combo.blockSignals(False)
+        self.codex_model_combo.setToolTip("Select a model available to your Codex subscription.")
+
+    @Slot(str)
+    def _on_codex_models_error(self, error):
+        self.codex_model_combo.setToolTip(error)
+        self._append_html(render_message("system", f"Could not refresh Codex models: {error}"))
+
+    @Slot()
+    def _on_codex_models_finished(self):
+        worker = self._codex_models_worker
+        self._codex_models_worker = None
+        self._codex_refresh_btn.setText("Refresh")
+        self._codex_refresh_btn.setEnabled(not self._turn_open)
+        if worker is not None:
+            worker.deleteLater()
+
+    def _on_codex_model_changed(self, index):
+        get_config().codex_model = self.codex_model_combo.itemData(index) or ""
         save_current_config()
 
     def _ensure_vision_fallback(self):
@@ -1986,7 +1978,7 @@ class ChatDockWidget(QDockWidget):
         the first Act-mode message.
         """
         cfg = get_config()
-        if cfg.supports_vision or not cfg.mcp_servers:
+        if cfg.chat_backend == "codex" or cfg.supports_vision or not cfg.mcp_servers:
             return
         if self._vision_fallback_tool is not None:
             return
@@ -2010,26 +2002,19 @@ class ChatDockWidget(QDockWidget):
         """Enable/disable image controls based on vision capability."""
         cfg = get_config()
         # Disable only when we know there's no vision AND no fallback
-        disable = (cfg.provider.vision_detected is not None
+        disable = (cfg.chat_backend != "codex"
+                   and cfg.provider.vision_detected is not None
                    and not cfg.supports_vision
                    and self._vision_fallback_tool is None)
 
-        no_vision_tip = translate(
-            "ChatDockWidget",
-            "No vision support \u2014 configure a vision MCP server or enable in Settings"
-        )
-
-        self._capture_btn.setEnabled(not disable)
         self.input_edit.set_images_enabled(not disable)
         # Attach button always enabled — supports text/document files regardless of vision
         self._attach_btn.setEnabled(True)
 
         if disable:
-            self._capture_btn.setToolTip(no_vision_tip)
             self._attach_btn.setToolTip(translate("ChatDockWidget",
                 "Attach a file (text/document — image attach requires vision)"))
         else:
-            self._capture_btn.setToolTip(translate("ChatDockWidget", "Viewport capture: off"))
             self._attach_btn.setToolTip(translate("ChatDockWidget",
                 "Attach a file (image, text, or document)"))
 
@@ -2045,7 +2030,7 @@ class ChatDockWidget(QDockWidget):
             parent = Gui.getMainWindow()
         except ImportError:
             parent = self
-        SettingsDialog(parent).exec()
+        SettingsDialog(parent, codex_only=True).exec()
 
     @staticmethod
     def _config_refresh_key(cfg):
@@ -2103,7 +2088,6 @@ class ChatDockWidget(QDockWidget):
         self.conversation = Conversation()
         self._refresh_input_history()
         self.chat_display.clear()
-        self._update_token_count()
 
     def _load_chat(self):
         """Show a dialog to load a previous chat session."""
@@ -2161,7 +2145,6 @@ class ChatDockWidget(QDockWidget):
                 self.conversation = Conversation.load(conv_id)
                 self._refresh_input_history()
                 self._rerender_chat()
-                self._update_token_count()
                 self._append_html(render_message(
                     "system",
                     translate("ChatDockWidget", "Resumed session from {}").format(
@@ -2234,21 +2217,22 @@ class ChatDockWidget(QDockWidget):
                         self.conversation.estimated_tokens() // 1000))
             )
         self._set_loading(False)
-        self._update_token_count()
         # Continue with the normal send flow
         self._continue_send()
 
     def _continue_send(self):
         """Continue the send flow after optional compaction."""
         from ..core.system_prompt import build_system_prompt
-        mode = "plan" if self.mode_combo.currentIndex() == 0 else "act"
+        mode = get_config().mode
         cfg = get_config()
 
         # Determine if we should use tools. cfg.supports_tools combines the
         # provider-wide flag with per-model detection from /api/show — so an
         # Ollama embedding/reranker accidentally selected as the main model
         # won't get tools sent to it.
-        use_tools = cfg.enable_tools and mode == "act" and cfg.supports_tools
+        codex = cfg.chat_backend == "codex"
+        optimize_caching = not codex and cfg.optimize_prompt_caching
+        use_tools = cfg.enable_tools and mode == "act" and (codex or cfg.supports_tools)
         filter_names = None
 
         if use_tools:
@@ -2291,14 +2275,14 @@ class ChatDockWidget(QDockWidget):
                     pass
 
             # Search for vision fallback after registry (with MCP tools) is created
-            if not cfg.supports_vision and self._vision_fallback_tool is None:
+            if not codex and not cfg.supports_vision and self._vision_fallback_tool is None:
                 from ..mcp.manager import find_vision_fallback
                 self._vision_fallback_tool = find_vision_fallback(self._tool_registry)
                 self._refresh_image_controls()
 
             # Optional tool reranking: filter schemas down to the top-N
             # relevant tools (+ pinned) based on the latest user message.
-            if cfg.rerank_method in ("keyword", "llm"):
+            if not codex and cfg.rerank_method in ("keyword", "llm"):
                 user_text = _extract_latest_user_text(self.conversation)
                 pairs = self._tool_registry.list_name_description_pairs()
                 ranked = _run_reranker(cfg, pairs, user_text)
@@ -2316,16 +2300,16 @@ class ChatDockWidget(QDockWidget):
             system_prompt = build_system_prompt(
                 mode=mode, tools_enabled=True,
                 override=cfg.system_prompt_override,
-                include_document_context=not cfg.optimize_prompt_caching)
+                include_document_context=not optimize_caching)
         else:
             self._tool_registry = None
             system_prompt = build_system_prompt(
                 mode=mode, override=cfg.system_prompt_override,
-                include_document_context=not cfg.optimize_prompt_caching)
+                include_document_context=not optimize_caching)
 
         # Build describe_fn for non-vision LLMs
         describe_fn = None
-        if not cfg.supports_vision:
+        if not codex and not cfg.supports_vision:
             fallback = getattr(self, '_vision_fallback_tool', None)
             if fallback and self._tool_registry:
                 _reg = self._tool_registry
@@ -2345,7 +2329,7 @@ class ChatDockWidget(QDockWidget):
         # available, drop history image blocks to a placeholder so they aren't
         # sent raw to a provider that would reject them (issue #30). When a
         # describe_fn exists, the worker renders descriptions per request.
-        strip_images = not cfg.supports_vision and describe_fn is None
+        strip_images = not codex and not cfg.supports_vision and describe_fn is None
         # Prompt caching (#47): the document state was deliberately left out
         # of the system prompt so the prefix stays byte-identical between
         # turns. Record it on this turn instead, before rendering, so it is
@@ -2353,7 +2337,7 @@ class ChatDockWidget(QDockWidget):
         # of it -- and so every earlier turn renders the bytes it was
         # already sent with. Recording rather than grafting also means the
         # worker's vision-fallback re-render (see _LLMWorker._request) keeps it.
-        if cfg.optimize_prompt_caching:
+        if optimize_caching:
             from ..core.system_prompt import build_document_context_block
             self.conversation.attach_document_context(
                 build_document_context_block())
@@ -2393,9 +2377,11 @@ class ChatDockWidget(QDockWidget):
         self._summary_rendered = False
         self._turn_notes = []
         self._turn_start = len(conversation.messages)
+        self._turn_mode = get_config().mode
         self._turn_open = True
-        self._worker = _LLMWorker(conversation, system_prompt, parent=self,
-                                  **worker_kwargs)
+        worker_type = _CodexWorker if get_config().chat_backend == "codex" else _LLMWorker
+        self._worker = worker_type(conversation, system_prompt, parent=self,
+                                   **worker_kwargs)
         # Bound dock methods only: a QObject receiver gets its slots queued
         # onto the GUI thread under PySide2 and PySide6 alike. Each slot
         # checks _from_current_worker() itself.
@@ -2622,7 +2608,6 @@ class ChatDockWidget(QDockWidget):
         # Store in conversation - include any tool call info from the worker
         self._store_tool_results(full_response)
 
-        self._update_token_count()
 
         # Auto-save conversation for resume capability
         self.conversation.save()
@@ -2632,7 +2617,7 @@ class ChatDockWidget(QDockWidget):
         fire_hook("post_response", {
             "response_text": full_response,
             "tool_calls_count": len(self._worker._tool_results) if self._worker and self._worker._tool_results else 0,
-            "mode": "plan" if self.mode_combo.currentIndex() == 0 else "act",
+            "mode": getattr(self, "_turn_mode", get_config().mode),
         })
 
         # Auto-save session log when tool calls were used
@@ -2654,15 +2639,16 @@ class ChatDockWidget(QDockWidget):
             from .message_view import render_tool_summary
             self._append_html(render_tool_summary(self._worker._tool_timeline))
 
-        # Handle code execution based on mode (only if tools were NOT used)
-        mode = "plan" if self.mode_combo.currentIndex() == 0 else "act"
-        if not (self._worker and self._worker._tool_results):
+        # Handle code execution based on the mode used for this turn.
+        mode = getattr(self, "_turn_mode", get_config().mode)
+        if not (self._worker and (self._worker._tool_results or
+                                 getattr(self._worker, "_codex_stopped", False))):
             code_blocks = extract_code_blocks(full_response)
             if code_blocks and mode == "act":
                 self._handle_act_mode(code_blocks)
 
         # After-changes viewport capture: queue screenshot for next message
-        capture_mode = self._capture_mode_override or get_config().viewport_capture
+        capture_mode = get_config().viewport_capture
         if capture_mode == "after_changes" and self._worker and self._worker._tool_results:
             vp_img = self._capture_viewport_for_chat()
             if vp_img:
@@ -2929,8 +2915,7 @@ class ChatDockWidget(QDockWidget):
         # Attach a viewport snapshot so vision-capable LLMs can see the state
         # that produced the error — especially useful for "runs but result is
         # wrong" cases the user flagged via the Fix-with-AI composer.
-        capture_mode = (getattr(self, "_capture_mode_override", None)
-                        or get_config().viewport_capture)
+        capture_mode = get_config().viewport_capture
         vp_img = (self._capture_viewport_for_chat()
                   if capture_mode != "off" else None)
         self.conversation.add_system_message(
@@ -2938,14 +2923,16 @@ class ChatDockWidget(QDockWidget):
         self._append_html(render_message("system", error_msg))
 
         from ..core.system_prompt import build_system_prompt
-        mode = "plan" if self.mode_combo.currentIndex() == 0 else "act"
+        mode = get_config().mode
         cfg = get_config()
+        codex = cfg.chat_backend == "codex"
+        optimize_caching = not codex and cfg.optimize_prompt_caching
         system_prompt = build_system_prompt(
             mode=mode, override=cfg.system_prompt_override,
-            include_document_context=not cfg.optimize_prompt_caching)
+            include_document_context=not optimize_caching)
         # Same tail delivery as the main send path (#47). The turn being
         # re-sent is the [System] error message added just above.
-        if cfg.optimize_prompt_caching:
+        if optimize_caching:
             from ..core.system_prompt import build_document_context_block
             self.conversation.attach_document_context(
                 build_document_context_block())
@@ -2960,7 +2947,7 @@ class ChatDockWidget(QDockWidget):
         start_index = self.conversation.window_start()
         self._start_worker(
             self.conversation, system_prompt,
-            strip_images=not cfg.supports_vision, start_index=start_index,
+            strip_images=not codex and not cfg.supports_vision, start_index=start_index,
             needs_vision=self._needs_vision(
                 cfg, self.conversation, start_index))
 
@@ -3024,7 +3011,7 @@ class ChatDockWidget(QDockWidget):
         exec_result = registry.execute_skill(skill_name, args)
 
         # Check if this is the optimize-skill handler
-        if skill_name == "optimize-skill":
+        if skill_name == "optimize-skill" and exec_result.get("inject_prompt"):
             self._optimization_active = True
 
         self._active_skill_name = skill_name
@@ -3067,7 +3054,7 @@ class ChatDockWidget(QDockWidget):
         """Re-render the entire chat history with proper formatting."""
         try:
             html_parts = []
-            mode = "plan" if self.mode_combo.currentIndex() == 0 else "act"
+            mode = get_config().mode
 
             for msg in self.conversation.messages:
                 for note in msg.get("notes", ()):
@@ -3174,6 +3161,9 @@ class ChatDockWidget(QDockWidget):
         colors = _get_theme_colors()
         self.send_btn.setEnabled(True)
         self.input_edit.setReadOnly(loading)
+        self._settings_btn.setEnabled(not loading)
+        self.codex_model_combo.setEnabled(not loading)
+        self._codex_refresh_btn.setEnabled(not loading and self._codex_models_worker is None)
         if loading:
             self.send_btn.setText("Stop")
             self.send_btn.setStyleSheet(
@@ -3186,16 +3176,6 @@ class ChatDockWidget(QDockWidget):
                 f"QPushButton {{ background-color: {colors['tool_success_border']}; color: white; "
                 f"font-weight: bold; padding: 8px 16px; }}"
             )
-
-    def _update_token_count(self):
-        """Update the token estimate display."""
-        tokens = self.conversation.estimated_tokens()
-        if tokens >= 1000:
-            self.token_label.setText(
-                translate("ChatDockWidget", "tokens: ~{:.1f}k").format(tokens / 1000))
-        else:
-            self.token_label.setText(
-                translate("ChatDockWidget", "tokens: ~{}").format(tokens))
 
     def _connect_mcp_servers(self, cfg, *, only_deferred=None):
         """Connect to configured MCP servers.

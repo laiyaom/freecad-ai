@@ -20,10 +20,8 @@ class FreeCADAIWorkbench(Gui.Workbench):
 
     def Initialize(self):
         """Called when the workbench is first activated."""
-        self.appendToolbar("FreeCAD AI", ["FreeCADAI_OpenChat", "FreeCADAI_OpenSettings",
-                                          "FreeCADAI_ToggleMCPServer"])
+        self.appendToolbar("FreeCAD AI", ["FreeCADAI_OpenChat", "FreeCADAI_OpenSettings"])
         self.appendMenu("FreeCAD AI", ["FreeCADAI_OpenChat", "FreeCADAI_OpenSettings",
-                                       "FreeCADAI_ToggleMCPServer",
                                        "FreeCADAI_ToggleKeepDock",
                                        "FreeCADAI_RestoreBackup"])
 
@@ -118,12 +116,12 @@ class OpenSettingsCommand:
         return {
             "GroupName": "FreeCAD AI",
             "MenuText": translate("OpenSettingsCommand", "AI Settings"),
-            "ToolTip": translate("OpenSettingsCommand", "Configure FreeCAD AI providers and options"),
+            "ToolTip": translate("OpenSettingsCommand", "Configure FreeCAD AI options"),
         }
 
     def Activated(self, index=0):
         from freecad_ai.ui.settings_dialog import SettingsDialog
-        dlg = SettingsDialog(Gui.getMainWindow())
+        dlg = SettingsDialog(Gui.getMainWindow(), codex_only=True)
         dlg.exec()
 
     def IsActive(self):
@@ -347,12 +345,12 @@ try:
 except Exception:
     pass
 
-# Register the FreeCAD AI pages in Edit → Preferences: the same four pages
+# Register the FreeCAD AI pages in Edit → Preferences: the same three pages
 # the Settings dialog shows, writing config.json directly (#99, #101).
 try:
     from freecad_ai.ui import prefs_page as _pp
-    for _cls in (_pp.FreeCADAIProviderPrefs, _pp.FreeCADAIBehaviorPrefs,
-                 _pp.FreeCADAIToolsPrefs, _pp.FreeCADAIMcpPrefs):
+    for _cls in (_pp.FreeCADAIBehaviorPrefs, _pp.FreeCADAIToolsPrefs,
+                 _pp.FreeCADAIMcpPrefs):
         Gui.addPreferencePage(_cls, "FreeCAD AI")
 except Exception as _e:
     import FreeCAD as _App
@@ -391,5 +389,24 @@ try:
 
     from freecad_ai.ui.compat import QtCore as _QtCore
     _QtCore.QTimer.singleShot(0, _autostart_mcp)
+except Exception:
+    pass
+
+# Restore the chat even when FreeCAD starts in a different workbench.
+try:
+    def _restore_chat_panel():
+        import FreeCAD as _App
+        try:
+            from freecad_ai.config import get_config
+            if get_config().keep_dock_on_workbench_switch:
+                from freecad_ai.ui.chat_widget import get_chat_dock
+                dock = get_chat_dock()
+                if dock:
+                    dock.show()
+        except Exception as e:
+            _App.Console.PrintWarning(
+                "FreeCAD AI: chat panel restore failed: %s\n" % e)
+
+    _QtCore.QTimer.singleShot(0, _restore_chat_panel)
 except Exception:
     pass

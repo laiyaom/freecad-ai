@@ -153,12 +153,14 @@ def test_a_large_max_tokens_survives_an_unrelated_save(pages, cfg):
     assert config_mod.get_config().max_tokens == 65536
 
 
-def test_mode_is_never_touched(pages):
-    for name in ALL:
-        assert not hasattr(pages[name].page, "mode_combo")
-    pages["FreeCADAIBehaviorPrefs"].page.max_tokens_spin.setValue(8192)
+def test_mode_changes_only_when_edited(pages):
+    behavior = pages["FreeCADAIBehaviorPrefs"].page
+    behavior.execution_timeout_spin.setValue(90)
     _ok(pages)
     assert config_mod.get_config().mode == "act"
+    behavior.mode_combo.setCurrentIndex(0)
+    _ok(pages)
+    assert config_mod.get_config().mode == "plan"
 
 
 def test_apply_stays_on_the_profile_being_edited(pages):
@@ -262,11 +264,11 @@ class TestCloseHost:
         loose.form.deleteLater()
 
 
-def test_initgui_registers_the_four_pages_in_order():
+def test_initgui_registers_only_subscription_relevant_pages():
     src = open(os.path.join(PROJECT_ROOT, "InitGui.py"), encoding="utf-8").read()
-    start = src.index("_pp.FreeCADAIProviderPrefs")
+    start = src.index("for _cls in (_pp.FreeCADAIBehaviorPrefs")
     block = src[start:src.index("addPreferencePage", start)]
-    assert [n for n in ALL if n in block] == ALL
+    assert [n for n in ALL if n in block] == ALL[1:]
     assert "FreeCADAIPrefsPage" not in src
 
 

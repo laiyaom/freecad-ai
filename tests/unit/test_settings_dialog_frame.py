@@ -133,3 +133,23 @@ def test_the_dialog_module_is_a_frame():
     """No settings logic left behind: the file stays small."""
     with open(sd.__file__, encoding="utf-8") as f:
         assert sum(1 for _ in f) < 250
+
+
+def test_codex_dialog_omits_api_settings(qapp, tmp_config_dir, calls):
+    dialog = sd.SettingsDialog(codex_only=True)
+    try:
+        assert [type(page) for page in dialog._pages()] == [BehaviorPage, ToolsPage, McpPage]
+        assert dialog.provider_page is None
+        assert dialog.behavior_page.max_tokens_spin.isHidden()
+        assert dialog.behavior_page.thinking_combo.isHidden()
+        assert dialog.behavior_page.max_tool_turns_spin.isHidden()
+        assert not dialog.behavior_page.mode_combo.isHidden()
+        assert not dialog.behavior_page.keep_dock_check.isHidden()
+        assert dialog.tools_page.rerank_method_combo.parentWidget().isHidden()
+        dialog.behavior_page.mode_combo.setCurrentIndex(1)
+        dialog.behavior_page.keep_dock_check.setChecked(True)
+        dialog._save()
+        assert config_mod.get_config().keep_dock_on_workbench_switch
+        assert config_mod.get_config().mode == "act"
+    finally:
+        dialog.deleteLater()

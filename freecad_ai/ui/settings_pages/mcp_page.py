@@ -52,7 +52,7 @@ def _config_dir():
 class McpPage(SettingsPage):
     """MCP servers the workbench connects to, and the built-in MCP server."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, codex_only=False):
         super().__init__(parent)
         self._mcp_configs = []
         self._agent_recipes = []        # raw config value, saved as-is
@@ -180,7 +180,11 @@ class McpPage(SettingsPage):
         server_group.setLayout(server_group_layout)
         layout.addWidget(server_group)
 
-        layout.addWidget(self._build_agent_group())
+        agent_group = self._build_agent_group()
+        layout.addWidget(agent_group)
+        if codex_only:
+            server_group.hide()
+            agent_group.hide()
 
         for edit in (self.mcp_server_host_edit, self.mcp_server_port_edit,
                      self.mcp_server_auth_token_edit):

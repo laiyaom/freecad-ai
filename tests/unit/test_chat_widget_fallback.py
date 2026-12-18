@@ -197,12 +197,12 @@ def test_the_retry_path_hands_over_the_conversation(monkeypatch, tmp_config_dir)
                         lambda **k: "SYS")
     from freecad_ai.config import get_config
     get_config().optimize_prompt_caching = False
+    get_config().mode = "act"
     conv = Conversation(messages=[{"role": "user", "content": "go"}])
     started = {}
     fake = SimpleNamespace(
         _retry_count=0, conversation=conv, _capture_mode_override="off",
         _append_html=MagicMock(),
-        mode_combo=SimpleNamespace(currentIndex=lambda: 1),
         _needs_vision=W._needs_vision,
         _start_worker=lambda c, s, **kw: started.update(kw, conv=c, system=s))
     W._handle_execution_error(fake, SimpleNamespace(stderr="boom"))
@@ -212,14 +212,15 @@ def test_the_retry_path_hands_over_the_conversation(monkeypatch, tmp_config_dir)
     assert "api_style" not in started
 
 
-@pytest.mark.parametrize("index, mode", [(0, "plan"), (1, "act")])
+@pytest.mark.parametrize("mode", ["plan", "act"])
 def test_the_retry_path_keeps_the_custom_prompt(monkeypatch, tmp_config_dir,
-                                                index, mode):
+                                                mode):
     """The retry sends no tools, so it gets what a send without tools gets."""
     from freecad_ai.config import get_config
     from freecad_ai.core.system_prompt import build_system_prompt
     custom = "HOUSE RULE\n\n## Mode: Act (with Tools)\nCALL TOOLS\n"
     cfg = get_config()
+    monkeypatch.setattr(cfg, "mode", mode)
     monkeypatch.setattr(cfg, "system_prompt_override", custom)
     monkeypatch.setattr(cfg, "optimize_prompt_caching", False)
     started = {}
@@ -227,7 +228,6 @@ def test_the_retry_path_keeps_the_custom_prompt(monkeypatch, tmp_config_dir,
         _retry_count=0,
         conversation=Conversation(messages=[{"role": "user", "content": "go"}]),
         _capture_mode_override="off", _append_html=MagicMock(),
-        mode_combo=SimpleNamespace(currentIndex=lambda: index),
         _needs_vision=W._needs_vision,
         _start_worker=lambda c, s, **kw: started.update(kw, system=s))
     W._handle_execution_error(fake, SimpleNamespace(stderr="boom"))
@@ -276,8 +276,7 @@ def _note_fake(conv):
     return _as_slot_host(SimpleNamespace(
         conversation=conv, _worker=SimpleNamespace(_tool_results=[]),
         _turn_notes=[], _turn_start=len(conv.messages),
-        _append_html=MagicMock(), chat_display=MagicMock(),
-        mode_combo=SimpleNamespace(currentIndex=lambda: 1)))
+        _append_html=MagicMock(), chat_display=MagicMock()))
 
 
 def _rendered(fake):
@@ -488,7 +487,6 @@ def test_a_finished_response_closes_the_turn(monkeypatch):
         _turn_open=True, _set_loading=MagicMock(), chat_display=MagicMock(),
         _store_tool_results=MagicMock(), conversation=MagicMock(),
         _update_token_count=MagicMock(), _rerender_chat=MagicMock(),
-        mode_combo=SimpleNamespace(currentIndex=lambda: 1),
         _capture_mode_override="off", _append_html=MagicMock(),
         _worker=SimpleNamespace(_tool_results=[], _response_truncated=False,
                                 _tool_timeline=[])))

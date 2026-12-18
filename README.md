@@ -2,37 +2,29 @@
 
 > **Alpha software** — this project is in early development. Expect rough edges, breaking changes, and the occasional FreeCAD crash from LLM-generated code. Use with caution and save your work frequently.
 
-An AI-powered assistant workbench for FreeCAD that generates and executes Python code to create 3D models from natural language descriptions.
+An AI-powered assistant workbench for FreeCAD that generates and executes Python code to create 3D models from natural language descriptions. This fork uses your ChatGPT subscription through Codex CLI.
 
 ## Features
 
 - **Chat interface** — dock widget with streaming LLM responses
 - **Plan / Act modes** — review code before execution (Plan) or auto-execute (Act)
 - **Tool calling** — 50 structured FreeCAD operations (Act mode) for safer, more reliable modeling
-- **Tool reranking** — optional keyword or LLM-based filter sends only the top-N most relevant tools to the LLM per turn, saving prompt tokens when many tools + MCP servers are registered
 - **Skills** — reusable instruction sets the model invokes autonomously or via `/command` (enclosure, gear, fastener holes, sketch-from-image, etc.)
-- **Skill optimizer** — automatically improve skill instructions via iterative test-evaluate-modify loop (`/optimize-skill`)
 - **Hooks** — user-defined Python hooks for lifecycle events (block tools, modify input, log activity, convert file attachments)
 - **User extension tools** — register your own Python functions as LLM-callable tools (`.py` or `.FCMacro`)
-- **Vision routing** — auto-detects LLM vision capability; non-vision models use MCP fallback via [llm-vision-mcp](https://github.com/ghbalf/llm-vision-mcp), no-vision-path disables image controls
 - **File attachments** — attach images, text files, and documents to chat messages (capture, attach, drag-drop, paste); extensible via `file_attach` hook for binary formats (PDF, DOCX) or MCP servers for rich conversion
 - **Image support** — viewport screenshots and images sent as vision blocks; auto-detected binary format rejection (PDF, ZIP, Office docs)
-- **Thinking mode** — enable LLM reasoning for complex multi-step tasks (Off / On / Extended)
-- **Context compacting** — automatically summarizes older messages when approaching context limits
-- **Fallback profiles** — when the chat model can't be reached (Ollama box off, vendor 503, revoked key), the turn is tried once on each profile you list, in order, and a note says which one answered
 - **Session resume** — save and load chat sessions to continue work later
-- **27 LLM providers** — Anthropic, OpenAI, Ollama, Gemini, OpenRouter, Requesty, Opper, Cloudflare Workers AI, Moonshot, DeepSeek, Qwen, Groq, Mistral, Together, Fireworks, xAI, Cohere, SambaNova, MiniMax, Llama, GitHub Models, HuggingFace, Zhipu, Perplexity, DemonRoute, Runcrate, Synap, plus any OpenAI-compatible endpoint via Custom
 - **Context-aware** — automatically includes document state (objects, properties, selection) in prompts
 - **Error self-correction** — failed code is sent back to the LLM for automatic retry (up to 3 attempts)
 - **AGENTS.md support** — project-level instructions with include directives and variable substitution
 - **Dark mode** — chat widget automatically adapts to FreeCAD's light/dark theme (theme changes require FreeCAD restart)
 - **Persistent dock layout** — the chat dock remembers its position, tab siblings (e.g. tabified with the Tasks panel), and floating geometry across FreeCAD sessions
-- **Zero external dependencies** — uses only Python stdlib (`urllib`, `json`, `threading`, `ssl`)
 
 ## Requirements
 
 - FreeCAD 1.0+ (integration tests pass on 1.0.1, 1.0.2, 1.1.1, 1.1.4 and the 26.3 release candidate; day-to-day GUI use on 1.1.x, Linux)
-- An LLM provider (local Ollama, or an API key for a cloud provider)
+- Codex CLI signed in to ChatGPT with a subscription that includes Codex
 
 ## Installation
 
@@ -75,10 +67,21 @@ Restart FreeCAD. The **FreeCAD AI** workbench will appear in the workbench selec
 
 There are two ways to configure FreeCAD AI:
 
-- **Edit → Preferences → FreeCAD AI** has four pages (Provider, Behavior, Tools, MCP) showing the same settings as the workbench's Settings dialog (gear icon); both write `config.json` directly.
-- **Workbench Settings dialog** (gear icon in the chat panel) — the same four pages in one window.
+- **Edit → Preferences → FreeCAD AI** has three pages (Behavior, Tools, MCP) showing the same settings as the workbench's Settings dialog; both write `config.json` directly.
+- **Settings** (at the bottom of the chat panel) — the same three pages in one window.
 
 Both UIs edit the same file, `<FreeCADAI dir>/config.json`; FreeCAD's own parameter store (`user.cfg`) holds no FreeCAD AI settings.
+
+### Codex subscription chat
+
+To use your ChatGPT subscription directly in the FreeCAD AI chat dock:
+
+1. Install [Codex CLI](https://learn.chatgpt.com/docs/cli) and sign in using `codex login` with your ChatGPT account.
+2. Select the **FreeCAD AI** workbench to open the chat dock. Enable **Keep chat panel open when switching workbenches** in Settings to also restore it when FreeCAD starts.
+3. Choose a model from the **Codex model** picker, or leave **Codex default** selected. **Refresh** fetches the current model IDs from your signed-in account. On macOS, the ChatGPT app’s bundled Codex CLI is preferred when installed.
+4. In **Settings → Behavior → CAD mode**, choose **Plan** to review suggestions or **Act** to let Codex call FreeCAD tools.
+
+This integration uses the [Codex App Server](https://learn.chatgpt.com/docs/app-server) over stdio and reuses its ChatGPT sign-in. The model selection is saved locally. Codex usage is subject to your ChatGPT plan's limits. The integration has been tested with Codex CLI 0.169.0 and the ChatGPT desktop bundle on FreeCAD 26.3 on macOS.
 
 ### Configuration paths
 
@@ -117,131 +120,6 @@ Set `FREECAD_AI_CONFIG_DIR` in your environment to bypass the FreeCAD-based reso
 ```bash
 FREECAD_AI_CONFIG_DIR=~/work/freecad-ai-profile-1 freecad
 ```
-
-### Secure API key storage
-
-API keys can be entered as plain text, but for shared machines, repos, or backups, the key field accepts two prefixes that keep the secret out of the config file. Both work on Linux, macOS, and Windows.
-
-> **Note on platform coverage:** the workbench is developed and tested on Linux. The macOS and Windows examples below follow the documented behavior of the underlying tools (`security`, `CredentialManager`, `expanduser`/`expandvars`, `subprocess.run(shell=True)`) but have **not** been verified on those OSes by the maintainer. If you run into a platform-specific issue, please [open an issue](https://github.com/ghbalf/freecad-ai/issues) — patches and corrections welcome.
-
-**`file:` — read key from a file** (re-read on every API call). Path supports `~` and OS env vars (`$HOME`, `%APPDATA%`).
-
-| OS | Example |
-|---|---|
-| Linux/macOS | `file:~/.config/anthropic-key` |
-| Windows | `file:%APPDATA%\freecad-ai\anthropic-key.txt` |
-
-Lock the file down with filesystem permissions (`chmod 600` on Unix, file-properties → security on Windows).
-
-**`cmd:` — run a command, use its stdout as the key.** Lets you pull from the OS's native secret store via that store's CLI:
-
-| OS | Native store | Example |
-|---|---|---|
-| Linux | libsecret (GNOME Keyring, KWallet) via `libsecret-tools` | `cmd:secret-tool lookup service freecad-ai account anthropic` |
-| macOS | Keychain | `cmd:security find-generic-password -a anthropic -s freecad-ai -w` |
-| Windows | Credential Manager (needs the [`CredentialManager` PowerShell module][CM]) | `cmd:powershell -Command "(Get-StoredCredential -Target 'freecad-ai-anthropic').GetNetworkCredential().Password"` |
-| Any | GPG | `cmd:gpg --decrypt ~/keys/anthropic.gpg` |
-
-To populate the stores once:
-
-- **Linux:** `secret-tool store --label="freecad-ai anthropic" service freecad-ai account anthropic`
-- **macOS:** `security add-generic-password -a anthropic -s freecad-ai -w 'sk-ant-…'`
-- **Windows (PowerShell):** `New-StoredCredential -Target 'freecad-ai-anthropic' -UserName anthropic -Password (Read-Host -AsSecureString)`
-
-[CM]: https://www.powershellgallery.com/packages/CredentialManager
-
-### Supported Providers
-
-| Provider | API Key Required | Notes |
-|----------|-----------------|-------|
-| Ollama | No | Local models, default `http://localhost:11434` |
-| Anthropic | Yes | Claude models via native API |
-| OpenAI | Yes | GPT models |
-| Gemini | Yes | Google AI via OpenAI-compatible endpoint |
-| OpenRouter | Yes | Multi-provider gateway |
-| Requesty | Yes | Multi-provider gateway, EU endpoint `https://router.eu.requesty.ai/v1` |
-| Opper | Yes | European multi-provider gateway (OpenAI-compatible). No prompts or responses stored by default; each request goes to the model provider that serves it, which is listed per model, with region and data retention, in [Opper's model catalogue](https://opper.ai/models) |
-| Cloudflare Workers AI | Yes (Workers AI token) | Per-account endpoint — replace `{ACCOUNT_ID}` in the Base URL with your Cloudflare account ID before use |
-| Moonshot | Yes | Kimi models (default params pre-configured) |
-| DeepSeek | Yes | DeepSeek-V3 |
-| Qwen | Yes | Alibaba DashScope (international) |
-| Groq | Yes | Ultra-fast inference |
-| Mistral | Yes | Mistral models |
-| Together | Yes | Open model hosting |
-| Fireworks | Yes | Fast inference |
-| xAI | Yes | Grok models |
-| Cohere | Yes | Command models |
-| SambaNova | Yes | Fast inference |
-| MiniMax | Yes | MiniMax models |
-| Llama | Yes | Meta's official Llama API |
-| GitHub | Yes (PAT) | GitHub Models marketplace |
-| HuggingFace | Yes (`hf_...`) | Serverless inference API |
-| Zhipu | Yes | GLM models (z.ai international) |
-| Perplexity | Yes | Orchestrator API (OpenAI-compatible) |
-| DemonRoute | Yes | Open-weight model gateway (OpenAI-compatible), prepaid. Prompts are forwarded to third-party upstream hosts (mainly Featherless, per the operator) with their own retention policies; see [DemonRoute's privacy page](https://demonroute.com/privacy) |
-| Runcrate | Yes (`rc_live_...`) | Open-weight models (DeepSeek, GLM, Qwen, Kimi and others) via an OpenAI-compatible API, prepaid. Keys from https://www.runcrate.ai/dashboard/api-keys, model ids at https://www.runcrate.ai/inference/pricing. Prompts are processed by third-party model providers under their own terms; see [Runcrate's privacy policy](https://www.runcrate.ai/privacy) |
-| Synap | Yes | Open-weight models via an OpenAI-compatible API (synap402.com), prepaid, free tier available. Model catalog and live prices at https://synap402.com/v1/models. Does not retain prompt or completion text for API requests or train on it. Per its catalogue entry, the default `synap-v1` runs on GPUs Synap operates; other Synap models may run on machines contributed by independent operators. See [Synap's privacy policy](https://synap402.com/privacy.html) |
-| Custom | Varies | Any OpenAI-compatible endpoint |
-
-### Connection profiles
-
-Connection settings — provider, base URL, API key, model, sampling parameters —
-are stored as named **profiles**, not a single flat set. You can define as many
-as you like, including several for the same vendor: `ollama-local` and
-`ollama-remote` can coexist with different URLs and keys, and switching between
-profiles in the Settings dialog never touches the ones you're not looking at.
-A profile's API key can be left blank to fall back to a vendor-wide default
-key, so one Anthropic key can serve several Anthropic profiles. Those defaults
-live in the `provider_keys` object in `config.json` and are set by hand — the
-Settings dialog edits a profile's own key, and clearing that field clears it.
-
-A profile can also carry its own limits: a `max_tokens` row in its Model
-Parameters table sets its output cap, and **Compact above** sets how large a
-conversation on it may grow before older messages are summarised. Both fall
-back to the Behavior page's values when left unset.
-
-**Compact above** defaults to 64,000 tokens on new installs (existing
-configurations keep their saved value). About 16,500 of those tokens are fixed
-overhead sent with every request: roughly 13,300 for the tool schemas and 3,150
-for the system prompt. A threshold much below ~40,000 therefore compacts after
-only a few turns. Keep it below your model's real context window. For Ollama,
-that window is set on the server, not in this workbench: start Ollama with
-`OLLAMA_CONTEXT_LENGTH=65536` (or bake `PARAMETER num_ctx 65536` into a
-Modelfile). Otherwise Ollama silently truncates the prompt at its own, much
-smaller default.
-
-Beyond the active profile chat uses, four utility jobs each pick their own
-profile from a dropdown in Settings: context compaction, skill evaluation,
-tool optimisation, and tool reranking. Left on **inherit**, a utility runs on
-whatever profile is currently active; pointed at a specific profile, it always
-uses that one — for example, running chat on a capable cloud model while
-compaction and reranking run on a cheap or local one.
-
-Existing configurations migrate to this shape automatically the first time
-you load them — there is nothing to do by hand.
-
-### Model Parameters
-
-The **Model Parameters** table in Settings lets you set arbitrary sampling parameters (temperature, top_p, top_k, etc.) that are sent with each API request. Parameters belong to the profile you are editing, so two profiles never share them — even when they name the same model — and removing a row removes the parameter. Removing *every* row is different: a profile with no parameters of its own falls back to the provider's recommended defaults, which is what you will see the next time you open Settings. The per-model defaults written by earlier versions are still in `config.json` but are no longer read; on upgrade the entry for your current model is copied into your profile once.
-
-Click **Load Defaults** to reset to the provider's recommended values. For most providers the only default is `temperature: 0.3`. Moonshot ships with pre-configured values required by Kimi-K2.5.
-
-For OpenAI Chat Completions, o-series and GPT-5+ models automatically use
-`max_completion_tokens` and omit `temperature`. Older GPT models retain
-`max_tokens` and their configured temperature. This applies to streaming,
-non-streaming, and tool-calling requests.
-
-Other OpenAI-compatible providers retain their existing parameters. For a
-custom endpoint or deployment alias that requires the newer token parameter,
-add a `max_completion_tokens` row to the profile's **Model Parameters** table.
-That explicit value takes precedence, and `max_tokens` is omitted so the request
-never contains both token-limit parameters.
-
-#### Strip thinking from history
-
-The **"Strip thinking from conversation history"** checkbox in Settings controls whether thinking/reasoning content is removed from previous turns before sending to the API. Some models (e.g. Gemma 3/4) reject thinking content in multi-turn conversations, while others (e.g. Kimi-K2.5) require it.
-
-The checkbox is tristate: partially checked = auto-detect by model name (Gemma models strip automatically), checked = always strip, unchecked = never strip.
 
 ## Usage
 
@@ -321,13 +199,7 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 
 These same tools can be exposed as a standalone MCP server, so any MCP-capable client can drive FreeCAD — not just this addon's own chat panel. Driving it from a client you already subscribe to means no provider API key and no per-token cost on top of it.
 
-Three ways to start it, differing in who owns the FreeCAD process:
-
-- **The toolbar** — no paths, no command line. In the **FreeCAD AI** workbench, click **MCP Server** on the toolbar (or the matching entry in the FreeCAD AI menu) to start the server inside the running FreeCAD; click again to stop it. The URL is printed to the Report view, and the address lives in **AI Settings → MCP Servers**. The button reflects the real server state, so a server started either of the ways below shows as running and can be stopped from it too.
-
-  ```bash
-  claude mcp add --transport http freecad http://127.0.0.1:3000/mcp
-  ```
+Two command-line entry points are available:
 
 - **`mcp_server_http.py`** — the same HTTP server, started from the command line. FreeCAD is already running with your document open and the client attaches to it, so you watch the model change live in the viewport.
 
@@ -343,7 +215,7 @@ Three ways to start it, differing in who owns the FreeCAD process:
     'exec 3>&1 1>&2 && /path/to/FreeCAD.AppImage -c /path/to/freecad-ai/mcp_server_entry.py'
   ```
 
-> **The MCP server is unauthenticated by default.** Anything that can reach the address it is bound to can run FreeCAD tools, including arbitrary Python. On the `127.0.0.1` default that means any process on your machine. Set a bearer token in the **AI Settings** MCP Servers section (or `MCP_AUTH_TOKEN`) to require `Authorization: Bearer <token>` on every request; clients pass it as a header (e.g. `claude mcp add --transport http freecad http://127.0.0.1:3000/mcp -H "Authorization: Bearer <token>"`).
+> **The MCP server is unauthenticated by default.** Anything that can reach the address it is bound to can run FreeCAD tools, including arbitrary Python. On the `127.0.0.1` default that means any process on your machine. Set a bearer token using `MCP_AUTH_TOKEN` to require `Authorization: Bearer <token>` on every request; clients pass it as a header (e.g. `claude mcp add --transport http freecad http://127.0.0.1:3000/mcp -H "Authorization: Bearer <token>"`).
 
 Note that Claude Code loads MCP tools **at session start** — a server added mid-session won't appear until the next launch.
 
@@ -405,18 +277,6 @@ def bolt_circle(diameter: float, count: int = 8, bolt_size: float = 6.5) -> str:
 - Docstring first line becomes the tool description
 
 User tools are prefixed with `user_` and available to the LLM, skills, and MCP server. Manage them in Settings → User Tools (Add, Remove, Reload). Enable "Scan FreeCAD macro directory" to also pick up compatible macros from FreeCAD's macro folder.
-
-### Thinking Mode
-
-Enable LLM reasoning in Settings (gear icon). Three levels:
-
-| Level | Description |
-|-------|-------------|
-| Off | Standard responses (default) |
-| On | LLM shows reasoning before responding |
-| Extended | Longer reasoning budget for complex tasks |
-
-Thinking is displayed dimmed in the chat. Provider support varies — Anthropic Claude, OpenAI o-series, and some Ollama models (qwen3) support thinking. Models that don't support it will silently ignore the setting.
 
 ### Session Resume
 
@@ -502,9 +362,7 @@ it only runs a macro by **name** from FreeCAD's macro directory.
 ### ⚠️ Dangerous mode — read this
 
 Dangerous mode is an opt-in escape hatch that **removes the safety checks**
-FreeCAD AI normally applies to code it runs. Enable it from the chat panel
-(a confirmation dialog explains the risks; it resets to OFF every time FreeCAD
-restarts, and a red banner shows while it is active).
+FreeCAD AI normally applies to code it runs. If enabled manually through configuration, a red banner appears in the chat panel.
 
 While Dangerous mode is active:
 
@@ -514,15 +372,12 @@ While Dangerous mode is active:
   main window with no way to recover — any unsaved work is lost.**
 - **No sandbox pre-check:** broken or destructive code runs straight against
   your live document.
-- **Endless loops:** if you also set the tool-loop count to `0` (endless), the
-  AI can keep acting until you press **Stop**. There is no other limit, and it
-  can consume a large number of tokens.
 
 **You are solely responsible for anything you run in this mode.** It is provided
 as a power-user convenience and is not tested against malicious or destructive
 input. Document integrity (undo rollback) is the only safeguard that remains on.
 
-To make Dangerous mode persist across restarts (not recommended), set
+To enable Dangerous mode (not recommended), set
 `"dangerous_skip_safety": true` in your `config.json` by hand. The GUI will
 never write this for you.
 
