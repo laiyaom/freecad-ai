@@ -78,10 +78,10 @@ To use your ChatGPT subscription directly in the FreeCAD AI chat dock:
 
 1. Install [Codex CLI](https://learn.chatgpt.com/docs/cli) and sign in using `codex login` with your ChatGPT account.
 2. Select the **FreeCAD AI** workbench to open the chat dock. Enable **Keep chat panel open when switching workbenches** in Settings to also restore it when FreeCAD starts.
-3. Choose a model from the **Codex model** picker, or leave **Codex default** selected. **Refresh** fetches the current model IDs from your signed-in account. On macOS, the ChatGPT app’s bundled Codex CLI is preferred when installed.
+3. Choose a model from the **Codex model** picker, or leave **Codex default** selected. Choose the reasoning effort from **Effort**, which lists the selected model's supported levels. **Refresh** fetches the current model IDs and reasoning efforts from your signed-in account. On macOS, the ChatGPT app’s bundled Codex CLI is preferred when installed.
 4. In **Settings → Behavior → CAD mode**, choose **Plan** to review suggestions or **Act** to let Codex call FreeCAD tools.
 
-This integration uses the [Codex App Server](https://learn.chatgpt.com/docs/app-server) over stdio and reuses its ChatGPT sign-in. The model selection is saved locally. Codex usage is subject to your ChatGPT plan's limits. The integration has been tested with Codex CLI 0.169.0 and the ChatGPT desktop bundle on FreeCAD 26.3 on macOS.
+This integration uses the [Codex App Server](https://learn.chatgpt.com/docs/app-server) over stdio and reuses its ChatGPT sign-in. The model and reasoning effort selections are saved locally. Codex usage is subject to your ChatGPT plan's limits. The integration has been tested with Codex CLI 0.169.0 and the ChatGPT desktop bundle on FreeCAD 26.3 on macOS.
 
 ### Configuration paths
 

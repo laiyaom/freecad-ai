@@ -591,6 +591,7 @@ class AppConfig:
     fallback_profiles: list = field(default_factory=list)
     chat_backend: str = "provider"  # desktop chat migrates this to Codex
     codex_model: str = ""  # empty = local Codex default
+    codex_reasoning_effort: str = ""  # empty = Codex default
     mode: str = "plan"  # "plan" or "act"
     max_tokens: int = 4096
     context_window: int = 64000  # tokens — compaction triggers above this

@@ -160,7 +160,10 @@ class CodexAppServer:
             if not cursor:
                 return models
 
-    def turn(self, instructions, messages, tools, on_text, on_tool, *, model=""):
+    def configured_model(self):
+        return self._request("config/read", {"includeLayers": False})["config"].get("model") or ""
+
+    def turn(self, instructions, messages, tools, on_text, on_tool, *, model="", effort=""):
         dynamic_tools = [{"type": "function", "name": tool["name"],
                           "description": tool["description"], "inputSchema": tool["inputSchema"]}
                          for tool in tools]
@@ -192,9 +195,10 @@ class CodexAppServer:
         thread = thread_start["thread"]["id"]
         self._next_id += 1
         start_id = self._next_id
-        self._send({"id": start_id, "method": "turn/start", "params": {
-            "threadId": thread, "input": conversation_input(messages),
-        }})
+        params = {"threadId": thread, "input": conversation_input(messages)}
+        if effort:
+            params["effort"] = effort
+        self._send({"id": start_id, "method": "turn/start", "params": params})
         while True:
             # The deadline is an inactivity timeout, not a limit on multi-tool turns.
             message = self._receive(time.monotonic() + 300)

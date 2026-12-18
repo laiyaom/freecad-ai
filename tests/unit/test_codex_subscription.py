@@ -9,11 +9,14 @@ from freecad_ai.llm.codex_subscription import CodexAppServer, _codex_executable
 
 
 def test_model_selection_round_trips_in_config():
-    cfg = AppConfig(chat_backend="codex", codex_model="chosen-model")
+    cfg = AppConfig(chat_backend="codex", codex_model="chosen-model",
+                    codex_reasoning_effort="high")
     loaded = AppConfig.from_dict(cfg.to_dict())
     assert loaded.chat_backend == "codex"
     assert loaded.codex_model == "chosen-model"
+    assert loaded.codex_reasoning_effort == "high"
     assert AppConfig.from_dict({}).codex_model == ""
+    assert AppConfig.from_dict({}).codex_reasoning_effort == ""
 
 
 def test_model_catalog_follows_pages_and_skips_hidden_models():
@@ -27,9 +30,59 @@ def test_model_catalog_follows_pages_and_skips_hidden_models():
     assert server._request.call_args_list[1].args[1]["cursor"] == "next"
 
 
+def test_configured_model_for_default_picker():
+    server = CodexAppServer(lambda: False)
+    server._request = Mock(return_value={"config": {"model": "local-model"}})
+    assert server.configured_model() == "local-model"
+    server._request.assert_called_once_with("config/read", {"includeLayers": False})
+
+
+def test_effort_picker_follows_model_catalog(monkeypatch):
+    from types import SimpleNamespace
+    from freecad_ai.ui import chat_widget
+    from freecad_ai.ui.compat import QtWidgets
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    cfg = AppConfig(codex_model="first", codex_reasoning_effort="high")
+    monkeypatch.setattr(chat_widget, "get_config", lambda: cfg)
+    monkeypatch.setattr(chat_widget, "save_current_config", Mock())
+    dock = SimpleNamespace(
+        codex_effort_combo=QtWidgets.QComboBox(),
+        _turn_open=False,
+        _codex_configured_model="",
+        _codex_models=[
+            {"model": "first", "defaultReasoningEffort": "low",
+             "supportedReasoningEfforts": [{"reasoningEffort": "low"},
+                                           {"reasoningEffort": "high"}]},
+            {"model": "second", "isDefault": True, "defaultReasoningEffort": "medium",
+             "supportedReasoningEfforts": [{"reasoningEffort": "medium"}]},
+        ],
+    )
+    combo = dock.codex_effort_combo
+    sync = chat_widget.ChatDockWidget._sync_codex_efforts
+    sync(dock)
+    assert combo.currentData() == "high"
+    assert [combo.itemData(i) for i in range(combo.count())] == ["", "low", "high"]
+    cfg.codex_model = "second"
+    sync(dock)
+    assert combo.currentData() == cfg.codex_reasoning_effort == ""
+    assert combo.itemText(0) == "Default"
+    assert [combo.itemData(i) for i in range(combo.count())] == ["", "medium"]
+    cfg.codex_model = ""
+    sync(dock)
+    assert combo.findData("medium") == 1
+    assert combo.findData("high") == -1
+    dock._codex_configured_model = "first"
+    sync(dock)
+    assert combo.findData("high") >= 0
+    assert combo.findData("medium") == -1
+    combo.deleteLater()
+
+
 @pytest.mark.parametrize("model", ["", "chosen-model"])
 @pytest.mark.parametrize("can_create_document", [False, True])
-def test_turn_routes_to_selected_model(model, can_create_document):
+@pytest.mark.parametrize("effort", ["", "high"])
+def test_turn_routes_to_selected_model(model, can_create_document, effort):
     server = CodexAppServer(lambda: False)
     server._workspace = Mock(name="workspace")
     server._request = Mock(return_value={"thread": {"id": "t"}, "model": model or "default"})
@@ -41,7 +94,8 @@ def test_turn_routes_to_selected_model(model, can_create_document):
     on_text = Mock()
     tools = [{"name": "create_document", "description": "Create a document",
               "inputSchema": {"type": "object"}}] if can_create_document else []
-    server.turn("Instructions", [{"role": "user", "content": "Hello"}], tools, on_text, Mock(), model=model)
+    server.turn("Instructions", [{"role": "user", "content": "Hello"}],
+                tools, on_text, Mock(), model=model, effort=effort)
     method, params = server._request.call_args.args
     assert method == "thread/start"
     assert params["model"] == (model or None)
@@ -50,6 +104,9 @@ def test_turn_routes_to_selected_model(model, can_create_document):
     assert bool(params["dynamicTools"]) == can_create_document
     assert ("call create_document before inspecting" in
             params["baseInstructions"]) == can_create_document
+    turn_request = server._send.call_args.args[0]
+    assert turn_request["method"] == "turn/start"
+    assert turn_request["params"].get("effort", "") == effort
     on_text.assert_called_once_with("OK")
 
 

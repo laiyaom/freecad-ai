@@ -639,7 +639,7 @@ class _LLMWorker(QThread):
 
 
 class _CodexModelsWorker(QThread):
-    models_ready = Signal(object)
+    models_ready = Signal(object, str)
     error_occurred = Signal(str)
 
     def run(self):
@@ -647,7 +647,8 @@ class _CodexModelsWorker(QThread):
         try:
             with CodexAppServer(self.isInterruptionRequested) as server:
                 models = server.list_models()
-            self.models_ready.emit(models)
+                configured_model = server.configured_model()
+            self.models_ready.emit(models, configured_model)
         except CodexInterrupted:
             pass
         except Exception as e:
@@ -660,6 +661,7 @@ class _CodexWorker(_LLMWorker):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.model = get_config().codex_model
+        self.effort = get_config().codex_reasoning_effort
 
     def run(self):
         from ..llm.codex_subscription import CodexAppServer, CodexInterrupted
@@ -669,7 +671,8 @@ class _CodexWorker(_LLMWorker):
             tools = self.registry.to_mcp_schema(self.filter_names) if self.registry else []
             with CodexAppServer(self.isInterruptionRequested) as server:
                 server.turn(self.system_prompt, messages, tools,
-                            self._on_codex_text, self._on_codex_tool, model=self.model)
+                            self._on_codex_text, self._on_codex_tool,
+                            model=self.model, effort=self.effort)
             self._emit(self.response_finished, self._full_response)
         except CodexInterrupted:
             self._codex_stopped = True
@@ -1090,6 +1093,8 @@ class ChatDockWidget(QDockWidget):
         self.conversation = Conversation()
         self._worker = None
         self._codex_models_worker = None
+        self._codex_models = None
+        self._codex_configured_model = ""
         self._detached_workers = []  # stopped but still running (#104)
         self._last_worker = None     # Save Log after a detach (#104)
         self._detach_pending = {}    # detach timer -> the worker it is for
@@ -1323,6 +1328,12 @@ class ChatDockWidget(QDockWidget):
             self.codex_model_combo.setCurrentIndex(1)
         self.codex_model_combo.currentIndexChanged.connect(self._on_codex_model_changed)
         model_layout.addWidget(self.codex_model_combo, 1)
+        model_layout.addWidget(QLabel("Effort:"))
+        self.codex_effort_combo = QComboBox()
+        self.codex_effort_combo.setToolTip("Reasoning effort for the selected Codex model.")
+        self._sync_codex_efforts()
+        self.codex_effort_combo.currentIndexChanged.connect(self._on_codex_effort_changed)
+        model_layout.addWidget(self.codex_effort_combo)
         self._codex_refresh_btn = QPushButton("Refresh")
         self._codex_refresh_btn.setToolTip("Fetch available models from the signed-in Codex account.")
         self._codex_refresh_btn.clicked.connect(self._refresh_codex_models)
@@ -1931,8 +1942,10 @@ class ChatDockWidget(QDockWidget):
         worker.finished.connect(self._on_codex_models_finished)
         worker.start()
 
-    @Slot(object)
-    def _on_codex_models(self, models):
+    @Slot(object, str)
+    def _on_codex_models(self, models, configured_model):
+        self._codex_models = models
+        self._codex_configured_model = configured_model
         selected = get_config().codex_model
         self.codex_model_combo.blockSignals(True)
         self.codex_model_combo.clear()
@@ -1948,6 +1961,7 @@ class ChatDockWidget(QDockWidget):
         self.codex_model_combo.setCurrentIndex(self.codex_model_combo.findData(selected))
         self.codex_model_combo.blockSignals(False)
         self.codex_model_combo.setToolTip("Select a model available to your Codex subscription.")
+        self._sync_codex_efforts()
 
     @Slot(str)
     def _on_codex_models_error(self, error):
@@ -1964,7 +1978,44 @@ class ChatDockWidget(QDockWidget):
             worker.deleteLater()
 
     def _on_codex_model_changed(self, index):
-        get_config().codex_model = self.codex_model_combo.itemData(index) or ""
+        cfg = get_config()
+        cfg.codex_model = self.codex_model_combo.itemData(index) or ""
+        if self._codex_models is None:
+            cfg.codex_reasoning_effort = ""
+        self._sync_codex_efforts()
+        save_current_config()
+
+    def _sync_codex_efforts(self):
+        cfg = get_config()
+        combo = self.codex_effort_combo
+        selected = cfg.codex_reasoning_effort
+        model_id = cfg.codex_model or self._codex_configured_model
+        model = next((m for m in self._codex_models or []
+                      if m["model"] == model_id
+                      or (not model_id and m.get("isDefault"))), None)
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("Default", "")
+        combo.setItemData(0, "Use Codex's configured reasoning effort.", Qt.ToolTipRole)
+        if model:
+            for option in model.get("supportedReasoningEfforts", []):
+                effort = option["reasoningEffort"]
+                combo.addItem(effort, effort)
+                combo.setItemData(combo.count() - 1, option.get("description", ""),
+                                  Qt.ToolTipRole)
+        elif self._codex_models is None and selected:
+            # Keep the saved selection until the account catalog arrives.
+            combo.addItem(selected, selected)
+        index = combo.findData(selected)
+        combo.setCurrentIndex(max(0, index))
+        combo.blockSignals(False)
+        combo.setEnabled(not self._turn_open and combo.count() > 1)
+        if index < 0:
+            cfg.codex_reasoning_effort = ""
+            save_current_config()
+
+    def _on_codex_effort_changed(self, index):
+        get_config().codex_reasoning_effort = self.codex_effort_combo.itemData(index) or ""
         save_current_config()
 
     def _ensure_vision_fallback(self):
@@ -3158,6 +3209,7 @@ class ChatDockWidget(QDockWidget):
         self.input_edit.setReadOnly(loading)
         self._settings_btn.setEnabled(not loading)
         self.codex_model_combo.setEnabled(not loading)
+        self.codex_effort_combo.setEnabled(not loading and self.codex_effort_combo.count() > 1)
         self._codex_refresh_btn.setEnabled(not loading and self._codex_models_worker is None)
         if loading:
             self.send_btn.setText("Stop")
