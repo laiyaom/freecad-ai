@@ -33,19 +33,20 @@ _CACHED_THEME_COLORS = None
 
 _LIGHT_THEME_COLORS = {
     "chat_bg": "#ffffff",
+    "panel_bg": "#f4f5f7",
     "chat_text": "#000000",
-    "chat_border": "#ababab",
-    "user_bg": "#e3f2fd",
+    "chat_border": "#d6dbe1",
+    "user_bg": "#edf4ff",
     "user_label": "#1565c0",
-    "assistant_bg": "#dcffdc",
-    "assistant_label": "#2e7d32",
-    "system_bg": "#ffffff5e",
+    "assistant_bg": "#ffffff",
+    "assistant_label": "#465568",
+    "system_bg": "#fff5e8",
     "system_label": "#e65100",
     "code_bg": "#f5f7fa",
     "code_border": "#d6dde8",
     "code_lang_bg": "#e9eef5",
     "code_lang": "#475569",
-    "code_text": "#666565",
+    "code_text": "#384454",
     "result_bg": "#fafafa",
     "stdout_bg": "#f0f0f0",
     "stdout_text": "#333333",
@@ -57,25 +58,26 @@ _LIGHT_THEME_COLORS = {
     "tool_error_bg": "#fce4ec",
     "tool_error_border": "#ef5350",
     "tool_error_text": "#c62828",
-    "tool_output_bg": "rgba(0,0,0,0.05)",
+    "tool_output_bg": "#f3f5f7",
     "thinking_bg": "#f0f0f0",
     "thinking_border": "#cccccc",
-    "thinking_text": "#999999",
-    "thinking_label": "#aaaaaa",
+    "thinking_text": "#667085",
+    "thinking_label": "#64748b",
     "inline_code_bg": "#e0e0e0",
     "inline_code_text": "#111111",
 }
 
 _DARK_THEME_COLORS = {
     "chat_bg": "#252525",
+    "panel_bg": "#292b2e",
     "chat_text": "#ffffff",
     "chat_border": "#020202",
     "user_bg": "#163142",
     "user_label": "#8cc8ff",
-    "assistant_bg": "#243229",
-    "assistant_label": "#22CA00",
+    "assistant_bg": "#252525",
+    "assistant_label": "#c0ccd9",
     "system_bg": "#3d2f1f",
-    "system_label": "#ffffff65",
+    "system_label": "#ffcb88",
     "code_bg": "#141414",
     "code_border": "#2a2a2a",
     "code_lang_bg": "#525252",
@@ -92,7 +94,7 @@ _DARK_THEME_COLORS = {
     "tool_error_bg": "#3a2028",
     "tool_error_border": "#ef5350",
     "tool_error_text": "#ff9aa2",
-    "tool_output_bg": "rgba(255,255,255,0.08)",
+    "tool_output_bg": "#303338",
     "thinking_bg": "#242424",
     "thinking_border": "#555555",
     "thinking_text": "#b0b0b0",
@@ -229,6 +231,7 @@ def get_chat_display_stylesheet() -> str:
         f"border: 1px solid {colors['chat_border']}; "
         f"background-color: {colors['chat_bg']}; "
         f"color: {colors['chat_text']}; "
+        "font-weight: normal; "
         "}"
     )
 
@@ -264,27 +267,28 @@ def render_message(role: str, content) -> str:
         formatted_content = _format_content(content)
 
     return (
-        f'<div style="margin: 8px 0; padding: 8px 12px; '
-        f'background-color: {bg_color}; border-radius: 6px;">'
-        f'<div style="font-weight: bold; color: {label_color}; '
-        f'margin-bottom: 4px;">{label}</div>'
-        f'<div style="white-space: pre-wrap;">{formatted_content}</div>'
-        f'</div>'
+        render_message_header(label, label_color)
+        + f'<div style="background-color: {bg_color};">{formatted_content}</div>'
+    )
+
+
+def render_message_header(label: str, color: str) -> str:
+    """Render the role label with consistent spacing in streamed and saved messages."""
+    return (
+        f'<p style="margin: 12px 0 5px; font-weight: bold; '
+        f'font-size: 10pt; color: {color};">{html.escape(label)}</p>'
     )
 
 
 def render_code_block(code: str, language: str = "python") -> str:
-    """Render a code block as a standalone HTML element with a copy-friendly format."""
+    """Render wrapping code without changing its whitespace."""
     colors = _get_theme_colors()
-    escaped = html.escape(code.strip())
     return (
-        f'<div style="margin: 6px 0; background-color: {colors["code_bg"]}; '
-        f'border: 1px solid {colors["code_border"]}; border-radius: 4px; padding: 2px 0;">'
-        f'<div style="padding: 2px 8px; font-size: 11px; color: {colors["code_lang"]}; '
-        f'background-color: {colors["code_lang_bg"]};">{language}</div>'
-        f'<pre style="margin: 0; padding: 8px; color: {colors["code_text"]}; '
-        f'font-family: monospace; font-size: 13px; overflow-x: auto;">'
-        f'{escaped}</pre></div>'
+        f'<p style="margin: 8px 0 0; font-size: 9pt; color: {colors["code_lang"]}; '
+        f'background-color: {colors["code_lang_bg"]};">{html.escape(language)}</p>'
+        f'<p style="margin: 0 0 9px; background-color: {colors["code_bg"]}; '
+        f'color: {colors["code_text"]}; font-family: monospace; font-weight: normal; font-size: 10pt; '
+        f'white-space: pre-wrap;">{html.escape(code.rstrip())}</p>'
     )
 
 
@@ -301,16 +305,16 @@ def render_plan_buttons(code: str, allow_execute: bool = True) -> str:
         buttons.append(
             f'<a href="execute:{encoded}" style="text-decoration: none; '
             f'background-color: #2e7d32; color: white; padding: 3px 12px; '
-            f'border-radius: 3px; font-size: 12px; margin-right: 6px;">'
+            f'border-radius: 3px; font-size: 10pt; margin-right: 6px;">'
             f'{translate("ChatDockWidget", "Execute")}</a> '
         )
     buttons.append(
         f'<a href="copy:{encoded}" style="text-decoration: none; '
         f'background-color: #666; color: white; padding: 3px 12px; '
-        f'border-radius: 3px; font-size: 12px;">'
+        f'border-radius: 3px; font-size: 10pt;">'
         f'{translate("ChatDockWidget", "Copy")}</a>'
     )
-    return '<div style="margin: 2px 0 8px 0;">{}</div>'.format("".join(buttons))
+    return '<p style="margin: 5px 0 8px;">{}</p>'.format(" &nbsp; ".join(buttons))
 
 
 def render_truncation_warning(max_tokens: int) -> str:
@@ -331,7 +335,7 @@ def render_truncation_warning(max_tokens: int) -> str:
         f'<div style="margin: 6px 0; padding: 6px 10px; '
         f'border-left: 3px solid {colors["tool_error_border"]}; '
         f'background-color: {colors["system_bg"]}; border-radius: 0 4px 4px 0; '
-        f'color: {colors["stdout_text"]}; font-size: 12px;">'
+        f'color: {colors["stdout_text"]}; font-size: 10pt;">'
         f'&#9888; {html.escape(msg)}</div>'
     )
 
@@ -360,17 +364,17 @@ def render_execution_result(success: bool, stdout: str, stderr: str) -> str:
     if stdout.strip():
         escaped_out = html.escape(stdout.strip())
         parts.append(
-            f'<pre style="margin: 4px 0 0 0; padding: 4px 8px; '
-            f'background-color: {colors["stdout_bg"]}; font-size: 12px; '
-            f'font-family: monospace; color: {colors["stdout_text"]};">{escaped_out}</pre>'
+            f'<p style="margin: 4px 0 6px; white-space: pre-wrap; '
+            f'background-color: {colors["stdout_bg"]}; font-size: 10pt; '
+            f'font-family: monospace; font-weight: normal; color: {colors["stdout_text"]};">{escaped_out}</p>'
         )
 
     if stderr.strip():
         escaped_err = html.escape(stderr.strip())
         parts.append(
-            f'<pre style="margin: 4px 0 0 0; padding: 4px 8px; '
-            f'background-color: {colors["stderr_bg"]}; font-size: 12px; '
-            f'font-family: monospace; color: {colors["stderr_text"]};">{escaped_err}</pre>'
+            f'<p style="margin: 4px 0 6px; white-space: pre-wrap; '
+            f'background-color: {colors["stderr_bg"]}; font-size: 10pt; '
+            f'font-family: monospace; font-weight: normal; color: {colors["stderr_text"]};">{escaped_err}</p>'
         )
 
     parts.append('</div>')
@@ -397,7 +401,7 @@ def render_tool_call(tool_name: str, call_id: str, started: bool = True,
             f'<div style="margin: 4px 0; padding: 6px 10px; '
             f'background-color: {colors["tool_success_bg"]}; '
             f'border-left: 3px solid {colors["tool_success_border"]}; '
-            f'border-radius: 0 4px 4px 0; font-size: 12px;">'
+            f'border-radius: 0 4px 4px 0; font-size: 10pt;">'
             f'<span style="color: {colors["tool_success_text"]};">&#9881; {{}}</span>'
             '</div>'.format(calling_text)
         )
@@ -416,19 +420,19 @@ def render_tool_call(tool_name: str, call_id: str, started: bool = True,
         parts = [
             f'<div style="margin: 4px 0; padding: 6px 10px; '
             f'background-color: {bg}; border-left: 3px solid {border_color}; '
-            f'border-radius: 0 4px 4px 0; font-size: 12px;">'
+            f'border-radius: 0 4px 4px 0; font-size: 10pt;">'
             f'<span style="color: {color};">{icon} <b>{html.escape(tool_name)}</b></span>'
         ]
 
         if output:
-            escaped_output = html.escape(output.strip())
-            # Truncate very long output
-            if len(escaped_output) > 500:
-                escaped_output = escaped_output[:500] + "..."
+            preview = output.strip()
+            if len(preview) > 500:
+                preview = preview[:500] + "…"
+            escaped_output = html.escape(preview)
             parts.append(
-                f'<pre style="margin: 4px 0 0 0; padding: 4px 8px; '
-                f'background-color: {colors["tool_output_bg"]}; font-size: 11px; '
-                f'font-family: monospace; color: {colors["stdout_text"]};">{escaped_output}</pre>'
+                f'<p style="margin: 4px 0 6px; white-space: pre-wrap; '
+                f'background-color: {colors["tool_output_bg"]}; font-size: 9pt; '
+                f'font-family: monospace; font-weight: normal; color: {colors["stdout_text"]};">{escaped_output}</p>'
             )
 
         parts.append('</div>')
@@ -496,7 +500,7 @@ def render_tool_summary(timeline: list[dict]) -> str:
         f'<div style="margin: 8px 0 4px 0; padding: 8px 10px; '
         f'background-color: {colors["code_bg"]}; '
         f'border: 1px solid {colors["code_border"]}; '
-        f'border-radius: 4px; font-size: 11px;">'
+        f'border-radius: 4px; font-size: 9pt;">'
         f'<div style="margin-bottom: 4px; color: {colors["thinking_label"]};">'
         f'&#9881; {stats}</div>'
         f'<div style="margin-bottom: 4px; line-height: 1.6;">{flow_html}</div>'
@@ -509,15 +513,15 @@ def _render_thinking_block(thinking_text: str) -> str:
     """Render a <think> block as a dimmed, collapsible-style block."""
     colors = _get_theme_colors()
 
-    escaped = html.escape(thinking_text.strip())
-    # Truncate very long thinking
-    if len(escaped) > 2000:
-        escaped = escaped[:2000] + "..."
+    preview = thinking_text.strip()
+    if len(preview) > 2000:
+        preview = preview[:2000] + "…"
+    escaped = html.escape(preview)
     return (
         f'<div style="margin: 4px 0; padding: 4px 8px; '
         f'background-color: {colors["thinking_bg"]}; '
         f'border-left: 2px solid {colors["thinking_border"]}; '
-        f'font-size: 11px; color: {colors["thinking_text"]}; font-style: italic;">'
+        f'font-size: 9pt; color: {colors["thinking_text"]}; font-style: italic; white-space: pre-wrap;">'
         f'<span style="color: {colors["thinking_label"]};">{{label}}</span><br>'
         '{text}</div>'.format(
             label=translate("MessageView", "Thinking"),
@@ -536,11 +540,27 @@ def _format_content_blocks(blocks: list) -> str:
             parts.append(
                 f'<a href="image:{i}">'
                 f'<img src="{data_uri}" '
-                f'style="max-width:150px; max-height:150px; border-radius:4px; cursor:pointer;" '
+                f'{_image_size_attributes(block["data"])} '
                 f'title="Click to enlarge" />'
                 f'</a>'
             )
     return "".join(parts)
+
+
+def _image_size_attributes(data: str) -> str:
+    """Supply actual image dimensions because Qt rich text ignores CSS max-width."""
+    try:
+        from .compat import QtGui
+
+        image = QtGui.QImage.fromData(base64.b64decode(data))
+        if not image.isNull():
+            scale = min(1.0, 150 / max(image.width(), image.height()))
+            width = max(1, round(image.width() * scale))
+            height = max(1, round(image.height() * scale))
+            return f'width="{width}" height="{height}"'
+    except (ImportError, ValueError):
+        pass
+    return 'width="150"'
 
 
 def _format_content(text: str) -> str:
@@ -565,7 +585,7 @@ def _format_content(text: str) -> str:
         # Process text before this block
         before = text[last_end:match.start()]
         if before:
-            parts.append(_format_inline(html.escape(before)))
+            parts.append(_format_prose(before))
 
         if match_type == "code":
             language = match.group(1) or "python"
@@ -585,11 +605,60 @@ def _format_content(text: str) -> str:
         if truncated:
             before = remaining[:truncated.start()]
             if before:
-                parts.append(_format_inline(html.escape(before)))
+                parts.append(_format_prose(before))
             parts.append(render_code_block(truncated.group(2), truncated.group(1) or "python"))
         else:
-            parts.append(_format_inline(html.escape(remaining)))
+            parts.append(_format_prose(remaining))
 
+    return "".join(parts)
+
+
+def _format_prose(text: str) -> str:
+    """Lay out paragraphs, headings, lists and quotes using Qt rich text blocks."""
+    colors = _get_theme_colors()
+    parts = []
+    paragraph = []
+
+    def flush():
+        if paragraph:
+            content = "<br>".join(_format_inline(html.escape(line)) for line in paragraph)
+            parts.append(f'<p style="margin: 0 0 8px; line-height: 135%;">{content}</p>')
+            paragraph.clear()
+
+    for line in text.splitlines():
+        if not line.strip():
+            flush()
+            continue
+        heading = re.match(r"^ {0,3}(#{1,6}) +(.+)$", line)
+        item = re.match(r"^( *)([-*+]|\d+[.)]) +(.+)$", line)
+        quote = re.match(r"^ {0,3}> ?(.*)$", line)
+        if heading:
+            flush()
+            content = _format_inline(html.escape(heading.group(2)))
+            size = 13 if len(heading.group(1)) <= 2 else 11
+            parts.append(
+                f'<p style="margin: 10px 0 6px; font-size: {size}pt; '
+                f'font-weight: bold;">{content}</p>'
+            )
+        elif item:
+            flush()
+            marker = "•" if item.group(2) in ("-", "*", "+") else item.group(2)
+            content = _format_inline(html.escape(item.group(3)))
+            indent = min(len(item.group(1)), 8) * 4 + 17
+            parts.append(
+                f'<p style="margin: 2px 0 4px {indent}px; text-indent: -14px; '
+                f'line-height: 135%;">{marker} {content}</p>'
+            )
+        elif quote:
+            flush()
+            content = _format_inline(html.escape(quote.group(1)))
+            parts.append(
+                f'<p style="margin: 3px 0 5px 12px; color: {colors["thinking_text"]}; '
+                f'line-height: 135%;">{content}</p>'
+            )
+        else:
+            paragraph.append(line)
+    flush()
     return "".join(parts)
 
 

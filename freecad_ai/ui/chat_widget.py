@@ -33,7 +33,6 @@ Qt = QtCore.Qt
 Signal = QtCore.Signal
 QThread = QtCore.QThread
 Slot = QtCore.Slot
-QFont = QtGui.QFont
 QTextCursor = QtGui.QTextCursor
 
 from ..config import (LOGS_DIR, add_config_listener, compaction_threshold,
@@ -51,6 +50,7 @@ from .message_view import (
     get_freecad_mode_name,
     refresh_theme_cache,
     render_message,
+    render_message_header,
     render_code_block,
     render_execution_result,
     render_plan_buttons,
@@ -1300,9 +1300,10 @@ class ChatDockWidget(QDockWidget):
 
     def _build_ui(self):
         container = QWidget()
+        container.setObjectName("FreeCADAIChatPanel")
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(4)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(8)
 
         cfg = get_config()
 
@@ -1318,10 +1319,10 @@ class ChatDockWidget(QDockWidget):
         layout.addWidget(self.danger_banner)
 
         model_layout = QHBoxLayout()
-        model_label = QLabel("Codex model:")
-        model_label.setToolTip("Uses your ChatGPT subscription via the local Codex CLI.")
-        model_layout.addWidget(model_label)
         self.codex_model_combo = QComboBox()
+        self.codex_model_combo.setToolTip("Codex model using your ChatGPT subscription.")
+        self.codex_model_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.codex_model_combo.setMinimumContentsLength(10)
         self.codex_model_combo.addItem("Codex default", "")
         if cfg.codex_model:
             self.codex_model_combo.addItem(cfg.codex_model, cfg.codex_model)
@@ -1334,7 +1335,12 @@ class ChatDockWidget(QDockWidget):
         self._sync_codex_efforts()
         self.codex_effort_combo.currentIndexChanged.connect(self._on_codex_effort_changed)
         model_layout.addWidget(self.codex_effort_combo)
-        self._codex_refresh_btn = QPushButton("Refresh")
+        self._codex_refresh_btn = QPushButton("↻")
+        self._codex_refresh_btn.setStyleSheet(
+            "QPushButton { min-width: 0px; max-width: 34px; padding: 3px 5px; }"
+        )
+        self._codex_refresh_btn.setFixedWidth(34)
+        self._codex_refresh_btn.setAccessibleName("Refresh Codex models")
         self._codex_refresh_btn.setToolTip("Fetch available models from the signed-in Codex account.")
         self._codex_refresh_btn.clicked.connect(self._refresh_codex_models)
         model_layout.addWidget(self._codex_refresh_btn)
@@ -1345,7 +1351,14 @@ class ChatDockWidget(QDockWidget):
         self.chat_display.setAcceptDrops(False)  # Drops handled by ChatDockWidget
         self.chat_display.setOpenExternalLinks(False)
         self.chat_display.setOpenLinks(False)
-        self.chat_display.setFont(QFont("Sans", 10))
+        font = QApplication.font()
+        font.setPointSize(max(11, font.pointSize()))
+        font.setWeight(QtGui.QFont.Normal)
+        self.chat_display.setFont(font)
+        self.chat_display.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.chat_display.setLineWrapMode(QTextEdit.WidgetWidth)
+        self.chat_display.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.chat_display.document().setDocumentMargin(10)
         self.chat_display.setStyleSheet(get_chat_display_stylesheet())
         self.chat_display.anchorClicked.connect(self._handle_anchor_click)
         layout.addWidget(self.chat_display, 1)
@@ -1360,7 +1373,10 @@ class ChatDockWidget(QDockWidget):
         self.input_edit = _ImageAwareTextEdit()
         self.input_edit.setPlaceholderText(translate("ChatDockWidget", "Describe what you want to create..."))
         self.input_edit.setMaximumHeight(80)
-        self.input_edit.setFont(QFont("Sans", 10))
+        self.input_edit.setFont(font)
+        self.input_edit.document().setDocumentMargin(6)
+        self.input_edit.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.input_edit.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
         colors = _get_theme_colors()
         self.input_edit.setStyleSheet(
             f"QTextEdit {{ background-color: {colors['chat_bg']}; color: {colors['chat_text']}; "
@@ -1376,7 +1392,6 @@ class ChatDockWidget(QDockWidget):
         btn_layout.setSpacing(2)
 
         self._reference_btn = QPushButton(translate("ChatDockWidget", "Reference"))
-        self._reference_btn.setMaximumHeight(20)
         self._reference_btn.setToolTip(translate(
             "ChatDockWidget",
             "Attach the current selection as a reference (e.g. @Pad.Face3)"))
@@ -1384,13 +1399,12 @@ class ChatDockWidget(QDockWidget):
         btn_layout.addWidget(self._reference_btn)
 
         self._attach_btn = QPushButton(translate("ChatDockWidget", "Attach"))
-        self._attach_btn.setMaximumHeight(20)
         self._attach_btn.setToolTip(translate("ChatDockWidget", "Attach a file (image, text, or document)"))
         self._attach_btn.clicked.connect(self._attach_file)
         btn_layout.addWidget(self._attach_btn)
 
         self.send_btn = QPushButton(translate("ChatDockWidget", "Send"))
-        self.send_btn.setMinimumHeight(30)
+        self.send_btn.setMinimumHeight(28)
         self.send_btn.setStyleSheet(
             f"QPushButton {{ background-color: {colors['tool_success_border']}; color: white; "
             f"font-weight: bold; padding: 8px 16px; }}"
@@ -1406,12 +1420,10 @@ class ChatDockWidget(QDockWidget):
         footer = QHBoxLayout()
 
         new_chat_btn = QPushButton(translate("ChatDockWidget", "+ New Chat"))
-        new_chat_btn.setMaximumWidth(100)
         new_chat_btn.clicked.connect(self._new_chat)
         footer.addWidget(new_chat_btn)
 
         load_chat_btn = QPushButton(translate("ChatDockWidget", "Load"))
-        load_chat_btn.setMaximumWidth(60)
         load_chat_btn.setToolTip(translate("ChatDockWidget", "Load a previous chat session"))
         load_chat_btn.clicked.connect(self._load_chat)
         footer.addWidget(load_chat_btn)
@@ -1457,6 +1469,10 @@ class ChatDockWidget(QDockWidget):
         colors = _get_theme_colors()
         theme_name = get_freecad_mode_name(force_refresh=True)
         self._resolve_stylesheet_conflict(theme_name)
+        self.widget().setStyleSheet(
+            f"#FreeCADAIChatPanel {{ background-color: {colors['panel_bg']}; }}"
+            f"#FreeCADAIChatPanel QLabel {{ color: {colors['chat_text']}; }}"
+        )
         self.chat_display.setStyleSheet(get_chat_display_stylesheet())
         self.input_edit.setStyleSheet(
             f"QTextEdit {{ background-color: {colors['chat_bg']}; color: {colors['chat_text']}; "
@@ -1934,7 +1950,7 @@ class ChatDockWidget(QDockWidget):
         if self._codex_models_worker is not None:
             return
         self._codex_refresh_btn.setEnabled(False)
-        self._codex_refresh_btn.setText("Loading…")
+        self._codex_refresh_btn.setText("…")
         worker = _CodexModelsWorker(self)
         self._codex_models_worker = worker
         worker.models_ready.connect(self._on_codex_models)
@@ -1972,7 +1988,7 @@ class ChatDockWidget(QDockWidget):
     def _on_codex_models_finished(self):
         worker = self._codex_models_worker
         self._codex_models_worker = None
-        self._codex_refresh_btn.setText("Refresh")
+        self._codex_refresh_btn.setText("↻")
         self._codex_refresh_btn.setEnabled(not self._turn_open)
         if worker is not None:
             worker.deleteLater()
@@ -2415,11 +2431,10 @@ class ChatDockWidget(QDockWidget):
         """Open the AI bubble and start a worker on ``conversation``."""
         self._set_loading(True)
         self._streaming_html = ""
+        colors = _get_theme_colors()
         self._append_html(
-            '<div style="margin: 8px 0; padding: 8px 12px; '
-            'background-color: #f5f5f5; border-radius: 6px;">'
-            '<div style="font-weight: bold; color: #2e7d32; margin-bottom: 4px;">AI</div>'
-            '<div style="white-space: pre-wrap;">'
+            render_message_header(translate("MessageView", "AI"), colors["assistant_label"])
+            + '<p style="white-space: pre-wrap;"></p>'
         )
         self._in_thinking = False
         self._tool_results_stored = False
@@ -2544,27 +2559,23 @@ class ChatDockWidget(QDockWidget):
         """Handle a thinking/reasoning delta — render dimmed."""
         if not self._from_current_worker():
             return
-        import html as html_mod
+        colors = _get_theme_colors()
         if not self._in_thinking:
             self._in_thinking = True
-            # Start a thinking block
-            cursor = self.chat_display.textCursor()
-            cursor.movePosition(QTextCursor.End)
-            cursor.insertHtml(
-                '<div style="margin: 4px 0; padding: 4px 8px; '
-                'background-color: #f0f0f0; border-left: 2px solid #ccc; '
-                'font-size: 11px; color: #888; font-style: italic;">'
-                '<span style="color: #aaa;">{}</span><br>'.format(
-                    translate("ChatDockWidget", "Thinking..."))
+            self._append_html(
+                render_message_header(translate("ChatDockWidget", "Thinking..."),
+                                      colors["thinking_label"])
+                + '<p style="white-space: pre-wrap;"></p>'
             )
-            self.chat_display.setTextCursor(cursor)
-
-        escaped = html_mod.escape(chunk)
-        escaped = escaped.replace("\n", "<br>")
 
         cursor = self.chat_display.textCursor()
         cursor.movePosition(QTextCursor.End)
-        cursor.insertHtml(f'<span style="color: #999; font-size: 11px;">{escaped}</span>')
+        text_format = QtGui.QTextCharFormat()
+        text_format.setFont(self.chat_display.font())
+        text_format.setFontPointSize(10)
+        text_format.setFontItalic(True)
+        text_format.setForeground(QtGui.QColor(colors["thinking_text"]))
+        cursor.insertText(chunk, text_format)
         self.chat_display.setTextCursor(cursor)
         self.chat_display.ensureCursorVisible()
 
@@ -2573,23 +2584,22 @@ class ChatDockWidget(QDockWidget):
         """Handle a streamed token — append to the display."""
         if not self._from_current_worker():
             return
-        import html as html_mod
-
-        # Close thinking block if transitioning from thinking to regular content
+        # Separate reasoning and regular content.
         if self._in_thinking:
             self._in_thinking = False
             cursor = self.chat_display.textCursor()
             cursor.movePosition(QTextCursor.End)
-            cursor.insertHtml('</div>')
+            cursor.insertBlock()
             self.chat_display.setTextCursor(cursor)
 
-        escaped = html_mod.escape(chunk)
-        escaped = escaped.replace("\n", "<br>")
         self._streaming_html += chunk
 
         cursor = self.chat_display.textCursor()
         cursor.movePosition(QTextCursor.End)
-        cursor.insertHtml(escaped)
+        text_format = QtGui.QTextCharFormat()
+        text_format.setFont(self.chat_display.font())
+        text_format.setForeground(QtGui.QColor(_get_theme_colors()["chat_text"]))
+        cursor.insertText(chunk, text_format)
         self.chat_display.setTextCursor(cursor)
         self.chat_display.ensureCursorVisible()
 
@@ -2648,11 +2658,6 @@ class ChatDockWidget(QDockWidget):
             return
         self._turn_open = False
         self._set_loading(False)
-
-        # Close the streaming div
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertHtml("</div></div>")
 
         # Store in conversation - include any tool call info from the worker
         self._store_tool_results(full_response)
@@ -2795,11 +2800,6 @@ class ChatDockWidget(QDockWidget):
         self._turn_open = False
         self._set_loading(False)
 
-        # Close the streaming div
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertHtml("</div></div>")
-
         # Store any tool results that were collected before the error
         self._store_tool_results()
 
@@ -2848,7 +2848,7 @@ class ChatDockWidget(QDockWidget):
             return
         self._append_html(render_tool_call(
             tool_name, call_id, started=False, success=success, output=output
-        ))
+        ) + '<p style="white-space: pre-wrap;"></p>')
 
     def _on_vision_note(self, message: str):
         """Show a subtle note when images are auto-described."""
@@ -3092,6 +3092,8 @@ class ChatDockWidget(QDockWidget):
         """Append HTML to the chat display and scroll to bottom."""
         cursor = self.chat_display.textCursor()
         cursor.movePosition(QTextCursor.End)
+        if cursor.block().length() > 1:
+            cursor.insertBlock(QtGui.QTextBlockFormat(), QtGui.QTextCharFormat())
         cursor.insertHtml(html_str)
         self.chat_display.setTextCursor(cursor)
         self.chat_display.ensureCursorVisible()
@@ -3101,21 +3103,28 @@ class ChatDockWidget(QDockWidget):
         try:
             html_parts = []
             mode = get_config().mode
+            tool_results = {
+                msg["tool_call_id"]: msg.get("content", "")
+                for msg in self.conversation.messages
+                if msg["role"] == "tool_result"
+            }
 
             for msg in self.conversation.messages:
                 for note in msg.get("notes", ()):
                     html_parts.append(_render_note(note))
                 if msg["role"] == "tool_result":
-                    # Tool results are rendered inline via tool_call_finished signals
+                    # Results are rendered alongside the matching tool call.
                     continue
                 elif msg["role"] == "assistant" and msg.get("tool_calls"):
                     # Render assistant text + tool call indicators
                     if msg.get("content"):
                         html_parts.append(render_message("assistant", msg["content"]))
                     for tc in msg["tool_calls"]:
+                        output = tool_results.get(tc["id"])
                         html_parts.append(render_tool_call(
-                            tc["name"], tc["id"], started=False, success=True,
-                            output=f"Called with: {json.dumps(tc['arguments'], indent=2)}"
+                            tc["name"], tc["id"], started=output is None,
+                            success=not (output or "").startswith("Error: "),
+                            output=output or "",
                         ))
                 else:
                     html_parts.append(render_message(msg["role"], msg.get("content", "")))
