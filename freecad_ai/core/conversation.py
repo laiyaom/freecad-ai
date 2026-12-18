@@ -15,11 +15,21 @@ The get_messages_for_api() method converts to provider-specific format.
 import json
 import os
 import secrets
+import tempfile
 import time
 from dataclasses import dataclass, field
 
 from ..config import CONVERSATIONS_DIR, get_config, prune_oldest_files
 from .references import format_reference_block
+
+
+@dataclass(frozen=True)
+class CodexSession:
+    """Checkpoint of a subscription thread and its mirrored chat history."""
+
+    thread_id: str
+    message_count: int
+    tools_digest: str
 
 
 @dataclass
@@ -30,6 +40,7 @@ class Conversation:
     conversation_id: str = ""
     created_at: float = 0.0
     model: str = ""
+    codex_session: CodexSession | None = None
 
     def __post_init__(self):
         if not self.conversation_id:
@@ -282,7 +293,8 @@ class Conversation:
         """
         return Conversation(messages=list(self.messages),
                             conversation_id=self.conversation_id,
-                            created_at=self.created_at, model=self.model)
+                            created_at=self.created_at, model=self.model,
+                            codex_session=self.codex_session)
 
     def has_images(self, start_index: int = 0) -> bool:
         """Whether any message from start_index on carries an image block."""
@@ -474,6 +486,7 @@ class Conversation:
     def clear(self):
         """Clear all messages."""
         self.messages.clear()
+        self.codex_session = None
 
     def estimated_tokens(self) -> int:
         """Rough token estimate (chars / 4)."""
@@ -532,6 +545,8 @@ class Conversation:
             ),
         }
         self.messages = [summary_msg] + self.messages[split_idx:]
+        # Compaction by another provider changes the local message indices.
+        self.codex_session = None
 
     # ── Persistence ──────────────────────────────────────────
 
@@ -545,8 +560,24 @@ class Conversation:
             "model": self.model,
             "messages": self.messages,
         }
-        with open(path, "w") as f:
-            json.dump(data, f, indent=2)
+        if self.codex_session is not None:
+            data["codex_session"] = {
+                "thread_id": self.codex_session.thread_id,
+                "message_count": self.codex_session.message_count,
+                "tools_digest": self.codex_session.tools_digest,
+            }
+        # The transcript and the acknowledged native thread position must
+        # survive together if FreeCAD is closed during a save.
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=CONVERSATIONS_DIR,
+                                             delete=False) as f:
+                temp_path = f.name
+                json.dump(data, f, indent=2)
+            os.replace(temp_path, path)
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                os.unlink(temp_path)
         cfg = get_config()
         prune_oldest_files(
             CONVERSATIONS_DIR,
@@ -561,11 +592,23 @@ class Conversation:
         path = os.path.join(CONVERSATIONS_DIR, f"{conversation_id}.json")
         with open(path, "r") as f:
             data = json.load(f)
+        messages = data.get("messages", [])
+        checkpoint = data.get("codex_session")
+        session = None
+        if isinstance(checkpoint, dict):
+            thread_id = checkpoint.get("thread_id")
+            count = checkpoint.get("message_count")
+            digest = checkpoint.get("tools_digest")
+            if (isinstance(thread_id, str) and thread_id
+                    and type(count) is int and 0 < count <= len(messages)
+                    and isinstance(digest, str) and digest):
+                session = CodexSession(thread_id, count, digest)
         return cls(
-            messages=data.get("messages", []),
+            messages=messages,
             conversation_id=data.get("conversation_id", conversation_id),
             created_at=data.get("created_at", 0),
             model=data.get("model", ""),
+            codex_session=session,
         )
 
     @staticmethod

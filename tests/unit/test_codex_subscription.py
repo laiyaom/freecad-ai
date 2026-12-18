@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 from freecad_ai.config import AppConfig
-from freecad_ai.llm.codex_subscription import CodexAppServer, _codex_executable
+from freecad_ai.llm.codex_subscription import CodexAppServer, CodexRequestError, _codex_executable
 
 
 def test_model_selection_round_trips_in_config():
@@ -118,6 +118,113 @@ def test_turn_rejects_unexpected_model_substitution():
     with pytest.raises(RuntimeError, match="instead of chosen-model"):
         server.turn("Instructions", [], [], Mock(), Mock(), model="chosen-model")
     server._send.assert_not_called()
+
+
+def test_subscription_resumes_only_unsent_messages_and_reports_compaction():
+    server = CodexAppServer(lambda: False)
+    server._workspace = Mock()
+    server._request = Mock(return_value={"thread": {"id": "t"}, "model": "chosen"})
+    server._send = Mock()
+    server._receive = Mock(side_effect=[
+        {"method": "thread/compacted", "params": {"threadId": "t"}},
+        {"method": "item/completed", "params": {"threadId": "t",
+                                                 "item": {"type": "contextCompaction"}}},
+        {"method": "turn/completed", "params": {"threadId": "t", "turn": {"status": "completed"}}},
+    ])
+    on_compacted = Mock()
+    thread = server.turn("Updated instructions", [{"role": "user", "content": "Old history"}],
+                         [], Mock(), Mock(), model="chosen", effort="low", thread_id="t",
+                         new_messages=[{"role": "user", "content": "Follow-up"}],
+                         on_compacted=on_compacted)
+    method, params = server._request.call_args.args
+    assert method == "thread/resume"
+    assert params["threadId"] == thread == "t"
+    assert params["excludeTurns"] is True
+    assert params["model"] == "chosen"
+    assert "Updated instructions" in params["baseInstructions"]
+    assert server._send.call_args.args[0]["params"]["input"] == [
+        {"type": "text", "text": "[user]"}, {"type": "text", "text": "Follow-up"}]
+    on_compacted.assert_called_once_with()
+
+
+def test_subscription_recovers_missing_native_thread_with_local_history():
+    server = CodexAppServer(lambda: False)
+    server._workspace = Mock()
+    server._request = Mock(side_effect=[CodexRequestError("no rollout found for thread id old"),
+                                        {"thread": {"id": "new"}, "model": "default"}])
+    server._send = Mock()
+    server._receive = Mock(return_value={"method": "turn/completed", "params": {
+        "threadId": "new", "turn": {"status": "completed"}}})
+    restarted = Mock()
+    result = server.turn("Instructions", [{"role": "user", "content": "Local history"}],
+                         [], Mock(), Mock(), thread_id="old", new_messages=[], on_restarted=restarted)
+    assert result == "new"
+    assert server._request.call_args.args[0] == "thread/start"
+    assert server._request.call_args.args[1]["ephemeral"] is False
+    assert server._send.call_args.args[0]["params"]["input"][-1]["text"] == "Local history"
+    restarted.assert_called_once_with()
+
+
+def test_api_key_keeps_ephemeral_thread():
+    server = CodexAppServer(lambda: False, api_key="example")
+    server._workspace = Mock()
+    server._request = Mock(return_value={"thread": {"id": "t"}, "model": "default"})
+    server._send = Mock()
+    server._receive = Mock(return_value={"method": "turn/completed", "params": {
+        "threadId": "t", "turn": {"status": "completed"}}})
+    result = server.turn("Instructions", [], [], Mock(), Mock(), thread_id="old", new_messages=[])
+    assert result == ""
+    assert server._request.call_args.args[0] == "thread/start"
+    assert server._request.call_args.args[1]["ephemeral"] is True
+
+
+def test_native_resume_error_is_not_retried_as_a_new_thread():
+    server = CodexAppServer(lambda: False)
+    server._workspace = Mock()
+    server._request = Mock(side_effect=CodexRequestError("workspace unavailable"))
+    server._send = Mock()
+    with pytest.raises(CodexRequestError, match="workspace unavailable"):
+        server.turn("Instructions", [], [], Mock(), Mock(), thread_id="old", new_messages=[])
+    assert server._request.call_count == 1
+    server._send.assert_not_called()
+
+
+def test_worker_sends_only_messages_after_native_checkpoint(monkeypatch):
+    from hashlib import sha256
+    from types import SimpleNamespace
+    from freecad_ai.core.conversation import Conversation, CodexSession
+    from freecad_ai.ui.chat_widget import _CodexWorker
+
+    history = Conversation()
+    history.add_user_message("Earlier" * 30000)
+    history.add_assistant_message("Answered")
+    history.codex_session = CodexSession("native-thread", 2, sha256(b"[]").hexdigest())
+    history.add_user_message("Follow-up")
+    server = Mock()
+    server.turn.return_value = "native-thread"
+    server.__enter__ = Mock(return_value=server)
+    server.__exit__ = Mock(return_value=False)
+    server.turn_dispatched = True
+    monkeypatch.setattr("freecad_ai.llm.codex_subscription.CodexAppServer", Mock(return_value=server))
+    worker = SimpleNamespace(
+        _work=history.fork_for_turn(), start_index=history.window_start(), registry=None,
+        isInterruptionRequested=lambda: False, api_key=None, model="", effort="", system_prompt="SYS",
+        _on_codex_text=Mock(), _on_codex_tool=Mock(), _emit=Mock(), fallback_note=Mock(),
+        response_finished=Mock(), error_occurred=Mock(), _full_response="")
+    _CodexWorker.run(worker)
+    kwargs = server.turn.call_args.kwargs
+    assert kwargs["thread_id"] == worker.completed_thread_id == "native-thread"
+    assert kwargs["new_messages"] == [{"role": "user", "content": "Follow-up"}]
+    worker._emit.assert_called_once_with(worker.response_finished, "")
+    assert worker.retry_checkpoint is None
+
+    # A login failure before turn/start retains the acknowledged checkpoint.
+    server.__enter__.side_effect = RuntimeError("Login unavailable")
+    server.turn_dispatched = False
+    worker._emit.reset_mock()
+    _CodexWorker.run(worker)
+    assert worker.retry_checkpoint == history.codex_session
+    worker._emit.assert_called_once_with(worker.error_occurred, "Login unavailable")
 
 
 def test_codex_continues_past_legacy_tool_iteration_limit(monkeypatch):

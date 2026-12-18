@@ -83,6 +83,8 @@ The chat dock defaults to Codex Subscription on a fresh installation. Select a c
 
 This integration uses the [Codex App Server](https://learn.chatgpt.com/docs/app-server) over stdio with an isolated API authentication session for API Key mode. Model and reasoning effort selections are saved separately for each mode. Subscription usage uses your plan; API key usage is billed by the API.
 
+In Subscription mode, each FreeCAD chat keeps its native Codex thread. Codex automatically compacts its context according to its model and configuration. The conversation is saved after each completed turn; use **Load** in the chat dock to continue it after restarting FreeCAD. Only new messages are sent to a resumed thread, and the full local transcript remains available. If a saved Codex thread is missing or its registered tools change, the plugin starts a new thread using recent local history. An interrupted turn that may have changed the native history is also recovered from local history to avoid replaying the same turn in an inconsistent thread.
+
 For other providers, create a connection profile with its provider, base URL, API key and model in **Settings → API Providers**, test the connection, then select that profile from the chat connection picker. The integration has been tested with Codex CLI 0.169.0 and the ChatGPT desktop bundle on FreeCAD 26.3 on macOS.
 
 ### Configuration paths

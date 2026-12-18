@@ -14,6 +14,10 @@ class CodexInterrupted(Exception):
     """The user stopped the running turn."""
 
 
+class CodexRequestError(RuntimeError):
+    """A request rejected by the native app server."""
+
+
 def _codex_executable():
     # Match the Codex Desktop catalog when ChatGPT ships its own CLI on macOS.
     bundle_cli = "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
@@ -33,7 +37,7 @@ def _codex_executable():
 
 
 def conversation_input(messages):
-    """Replay the dock's saved history in an ephemeral Codex thread."""
+    """Render saved history or new messages for the native Codex thread."""
     items = []
     for message in messages:
         role = message["role"]
@@ -64,6 +68,7 @@ class CodexAppServer:
         self._next_id = 0
         self._process = None
         self._workspace = None
+        self.turn_dispatched = False
 
     def __enter__(self):
         executable = _codex_executable()
@@ -116,12 +121,18 @@ class CodexAppServer:
     def __exit__(self, *_):
         if self._process is not None:
             if self._process.poll() is None:
-                self._process.terminate()
+                # Closing stdin gives the server a chance to flush its
+                # persistent thread rollout before the process goes away.
+                self._process.stdin.close()
                 try:
                     self._process.wait(timeout=1)
                 except subprocess.TimeoutExpired:
-                    self._process.kill()
-                    self._process.wait()
+                    self._process.terminate()
+                    try:
+                        self._process.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        self._process.kill()
+                        self._process.wait()
             self._process.stdin.close()
             self._process.stdout.close()
         if self._workspace is not None:
@@ -167,7 +178,7 @@ class CodexAppServer:
                 self._reject(message)
             elif message.get("id") == request_id:
                 if "error" in message:
-                    raise RuntimeError(f"Codex {method}: {message['error'].get('message', 'Request failed')}")
+                    raise CodexRequestError(f"Codex {method}: {message['error'].get('message', 'Request failed')}")
                 return message["result"]
 
     def _reject(self, message):
@@ -189,7 +200,13 @@ class CodexAppServer:
     def configured_model(self):
         return self._request("config/read", {"includeLayers": False})["config"].get("model") or ""
 
-    def turn(self, instructions, messages, tools, on_text, on_tool, *, model="", effort=""):
+    def turn(self, instructions, messages, tools, on_text, on_tool, *, model="", effort="",
+             thread_id="", new_messages=None, on_compacted=None, on_restarted=None):
+        """Run one turn and return the native thread ID after it completes.
+
+        Subscription threads retain the native history, including compacted
+        context. API-key sessions use an isolated, temporary Codex home.
+        """
         dynamic_tools = [{"type": "function", "name": tool["name"],
                           "description": tool["description"], "inputSchema": tool["inputSchema"]}
                          for tool in tools]
@@ -202,20 +219,39 @@ class CodexAppServer:
                 "for new geometry or opening the requested file. "
                 "General questions do not require creating a document."
             )
-        thread_start = self._request("thread/start", {
+        options = {
             "cwd": self._workspace.name,
-            "ephemeral": True,
             "modelProvider": "openai",
             "model": model or None,
-            "allowProviderModelFallback": False,
             "approvalPolicy": "never",
             "sandbox": "read-only",
-            "environments": [],
             "baseInstructions": instructions + "\nUse only the FreeCAD tools supplied by this client. "
                 "The conversation input includes historical messages marked by role. "
                 "Respond to the latest user message; do not repeat past operations.",
-            "dynamicTools": dynamic_tools,
-        })
+        }
+        persistent = self._api_key is None
+        thread_start = None
+        if persistent and thread_id and new_messages is not None:
+            try:
+                thread_start = self._request("thread/resume", {
+                    **options, "threadId": thread_id, "excludeTurns": True,
+                })
+                if thread_start["thread"]["id"] != thread_id:
+                    raise RuntimeError("Codex resumed a different thread than requested.")
+                messages = new_messages
+            except CodexRequestError as exc:
+                # Only a missing rollout permits a new thread. Transport
+                # errors must not silently replace a valid native history.
+                if "no rollout found" not in str(exc).lower():
+                    raise
+                if on_restarted is not None:
+                    on_restarted()
+        if thread_start is None:
+            thread_start = self._request("thread/start", {
+                **options, "ephemeral": not persistent,
+                "allowProviderModelFallback": False, "environments": [],
+                "dynamicTools": dynamic_tools,
+            })
         if model and thread_start["model"] != model:
             raise RuntimeError(f"Codex selected {thread_start['model']} instead of {model}.")
         thread = thread_start["thread"]["id"]
@@ -224,7 +260,9 @@ class CodexAppServer:
         params = {"threadId": thread, "input": conversation_input(messages)}
         if effort:
             params["effort"] = effort
+        self.turn_dispatched = True
         self._send({"id": start_id, "method": "turn/start", "params": params})
+        compacted = False
         while True:
             # The deadline is an inactivity timeout, not a limit on multi-tool turns.
             message = self._receive(time.monotonic() + 300)
@@ -244,12 +282,19 @@ class CodexAppServer:
                 self._reject(message)
             elif method == "item/agentMessage/delta" and params.get("threadId") == thread:
                 on_text(params["delta"])
+            elif (params.get("threadId") == thread and
+                  (method == "thread/compacted" or
+                   (method == "item/completed" and
+                    params.get("item", {}).get("type") == "contextCompaction"))):
+                if not compacted and on_compacted is not None:
+                    on_compacted()
+                compacted = True
             elif method == "turn/completed" and params.get("threadId") == thread:
                 turn = params["turn"]
                 if turn["status"] == "interrupted":
                     raise CodexInterrupted()
                 if turn["status"] != "completed":
                     raise RuntimeError((turn.get("error") or {}).get("message", "Codex turn failed."))
-                return
+                return thread if persistent else ""
             elif message.get("id") == start_id and "error" in message:
                 raise RuntimeError(message["error"].get("message", "Codex could not start the turn."))

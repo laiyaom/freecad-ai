@@ -317,6 +317,34 @@ class TestPersistence:
         assert loaded.model == "test-model"
         assert len(loaded.messages) == 2
 
+    def test_codex_checkpoint_survives_save_load_and_fork(self, tmp_config_dir):
+        from freecad_ai.core.conversation import CodexSession
+
+        c = Conversation()
+        c.add_user_message("Original task")
+        c.add_assistant_message("Completed")
+        c.codex_session = CodexSession("thread-id", 2, "tool-digest")
+        c.save()
+
+        loaded = Conversation.load(c.conversation_id)
+        assert loaded.codex_session == c.codex_session
+        assert loaded.fork_for_turn().codex_session == c.codex_session
+        loaded.add_user_message("Follow-up")
+        assert loaded.codex_session.message_count == 2
+        loaded.clear()
+        assert loaded.codex_session is None
+
+    def test_provider_compaction_invalidates_codex_checkpoint(self):
+        from freecad_ai.core.conversation import CodexSession
+
+        c = Conversation()
+        for _ in range(4):
+            c.add_user_message("Question")
+            c.add_assistant_message("Reply")
+        c.codex_session = CodexSession("thread-id", 8, "tool-digest")
+        c.compact("Summary")
+        assert c.codex_session is None
+
     def test_list_saved(self, tmp_config_dir, monkeypatch):
         import freecad_ai.core.conversation as conv_mod
         conv_dir = os.path.join(str(tmp_config_dir), "conversations")

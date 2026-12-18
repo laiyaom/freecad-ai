@@ -38,7 +38,7 @@ QTextCursor = QtGui.QTextCursor
 from ..config import (LOGS_DIR, add_config_listener, compaction_threshold,
                       get_config, notify_config_changed, prune_oldest_files, remove_config_listener,
                       save_current_config)
-from ..core.conversation import Conversation
+from ..core.conversation import CodexSession, Conversation
 from ..core.executor import extract_code_blocks, extract_truncated_block, execute_code
 from ..core.loop_control import (
     reasoning_to_persist, resolve_turn_outcome, should_continue_loop)
@@ -668,17 +668,50 @@ class _CodexWorker(_LLMWorker):
         self.model = cfg.selected_codex_model
         self.effort = cfg.selected_codex_effort
         self.api_key = cfg.codex_auth_key
+        self.completed_thread_id = ""
+        self.tools_digest = ""
+        self.retry_checkpoint = None
 
     def run(self):
+        import hashlib
         from ..llm.codex_subscription import CodexAppServer, CodexInterrupted
+        checkpoint = self._work.codex_session if self.api_key is None else None
+        self.retry_checkpoint = checkpoint
         try:
             messages = self._work.get_messages_for_api(start_index=self.start_index,
                                                        strip_thinking=True)
             tools = self.registry.to_mcp_schema(self.filter_names) if self.registry else []
-            with CodexAppServer(self.isInterruptionRequested, api_key=self.api_key) as server:
-                server.turn(self.system_prompt, messages, tools,
-                            self._on_codex_text, self._on_codex_tool,
-                            model=self.model, effort=self.effort)
+            self.tools_digest = hashlib.sha256(
+                json.dumps(tools, sort_keys=True).encode("utf-8")).hexdigest()
+            thread_id = ""
+            new_messages = None
+            if checkpoint and checkpoint.tools_digest == self.tools_digest:
+                # Only messages appended since the prior completed turn are
+                # sent. Codex owns the older (possibly compacted) context.
+                new_messages = self._work.get_messages_for_api(
+                    start_index=checkpoint.message_count, strip_thinking=True)
+                if new_messages:
+                    thread_id = checkpoint.thread_id
+            elif checkpoint:
+                self._emit(self.fallback_note, translate(
+                    "ChatDockWidget", "Codex started a new thread because the available tools changed."))
+            server = CodexAppServer(self.isInterruptionRequested, api_key=self.api_key)
+            try:
+                with server:
+                    self.completed_thread_id = server.turn(
+                        self.system_prompt, messages, tools,
+                        self._on_codex_text, self._on_codex_tool,
+                        model=self.model, effort=self.effort,
+                        thread_id=thread_id, new_messages=new_messages,
+                        on_compacted=lambda: self._emit(self.fallback_note, translate(
+                            "ChatDockWidget", "Codex automatically compacted the context.")),
+                        on_restarted=lambda: self._emit(self.fallback_note, translate(
+                            "ChatDockWidget", "Codex session history was unavailable. Restored recent chat history.")))
+            finally:
+                # A connection/login/resume failure before turn/start has
+                # not changed the acknowledged native conversation.
+                if server.turn_dispatched:
+                    self.retry_checkpoint = None
             self._emit(self.response_finished, self._full_response)
         except CodexInterrupted:
             self._codex_stopped = True
@@ -1434,20 +1467,20 @@ class ChatDockWidget(QDockWidget):
         # ── Footer ──
         # Share the action column with Settings so its edges align at any width.
 
-        new_chat_btn = QPushButton(translate("ChatDockWidget", "+ New Chat"))
-        new_chat_btn.clicked.connect(self._new_chat)
-        controls.addWidget(new_chat_btn, 1, 0)
+        self._new_chat_btn = QPushButton(translate("ChatDockWidget", "+ New Chat"))
+        self._new_chat_btn.clicked.connect(self._new_chat)
+        controls.addWidget(self._new_chat_btn, 1, 0)
 
-        load_chat_btn = QPushButton(translate("ChatDockWidget", "Load"))
-        load_chat_btn.setToolTip(translate("ChatDockWidget", "Load a previous chat session"))
-        load_chat_btn.clicked.connect(self._load_chat)
-        controls.addWidget(load_chat_btn, 1, 1)
+        self._load_chat_btn = QPushButton(translate("ChatDockWidget", "Load"))
+        self._load_chat_btn.setToolTip(translate("ChatDockWidget", "Load a previous chat session"))
+        self._load_chat_btn.clicked.connect(self._load_chat)
+        controls.addWidget(self._load_chat_btn, 1, 1)
 
         self._settings_btn = QPushButton(translate("ChatDockWidget", "Settings"))
         self._settings_btn.clicked.connect(self._open_settings)
         controls.addWidget(self._settings_btn, 1, 2)
         self._theme_ui_conflict_buttons = [
-            self._settings_btn, new_chat_btn, load_chat_btn,
+            self._settings_btn, self._new_chat_btn, self._load_chat_btn,
         ]
 
         layout.addLayout(controls)
@@ -2522,6 +2555,13 @@ class ChatDockWidget(QDockWidget):
         worker_type = _CodexWorker if get_config().uses_codex else _LLMWorker
         self._worker = worker_type(conversation, system_prompt, parent=self,
                                    **worker_kwargs)
+        if isinstance(self._worker, _CodexWorker) and self._worker.api_key is None:
+            # The worker holds the acknowledged checkpoint. Until this turn
+            # completes, the native thread may advance beyond the saved chat.
+            # An interrupted or crashed turn cannot reuse that stale position.
+            if conversation.codex_session is not None:
+                conversation.codex_session = None
+                conversation.save()
         # Bound dock methods only: a QObject receiver gets its slots queued
         # onto the GUI thread under PySide2 and PySide6 alike. Each slot
         # checks _from_current_worker() itself.
@@ -2737,7 +2777,13 @@ class ChatDockWidget(QDockWidget):
 
         # Store in conversation - include any tool call info from the worker
         self._store_tool_results(full_response)
-
+        if isinstance(self._worker, _CodexWorker) and self._worker.api_key is None:
+            if self._worker.completed_thread_id:
+                self.conversation.codex_session = CodexSession(
+                    self._worker.completed_thread_id, len(self.conversation.messages),
+                    self._worker.tools_digest)
+            else:
+                self.conversation.codex_session = self._worker.retry_checkpoint
 
         # Auto-save conversation for resume capability
         self.conversation.save()
@@ -2878,6 +2924,8 @@ class ChatDockWidget(QDockWidget):
 
         # Store any tool results that were collected before the error
         self._store_tool_results()
+        if isinstance(self._worker, _CodexWorker) and self._worker.api_key is None:
+            self.conversation.codex_session = self._worker.retry_checkpoint
 
         # Save conversation so tool results aren't lost
         if len(self.conversation.messages) > 1:
@@ -3293,6 +3341,8 @@ class ChatDockWidget(QDockWidget):
         self.send_btn.setEnabled(True)
         self.input_edit.setReadOnly(loading)
         self._settings_btn.setEnabled(not loading)
+        self._new_chat_btn.setEnabled(not loading)
+        self._load_chat_btn.setEnabled(not loading)
         self.connection_combo.setEnabled(not loading)
         self.codex_model_combo.setEnabled(not loading)
         self.codex_effort_combo.setEnabled(not loading and self.codex_effort_combo.count() > 1)
