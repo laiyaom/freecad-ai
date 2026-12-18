@@ -322,6 +322,8 @@ def test_the_notes_move_to_the_error_summary_and_show_once(monkeypatch):
     carrying = [m for m in conv.messages if m.get("notes")]
     assert carrying == [conv.messages[-1]]
     assert _rendered(fake).count("ONLY-NOTE") == 1
+    assert "boom" in conv.messages[-1]["content"]
+    assert "All operations completed successfully" not in conv.messages[-1]["content"]
 
 
 def test_notes_never_reach_a_request_body():

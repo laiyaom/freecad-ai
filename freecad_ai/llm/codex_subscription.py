@@ -165,6 +165,14 @@ class CodexAppServer:
                           "description": tool["description"], "inputSchema": tool["inputSchema"]}
                          for tool in tools]
         allowed = {tool["name"] for tool in dynamic_tools}
+        if "create_document" in allowed:
+            instructions += (
+                "\nIf no FreeCAD document is open and the user asks to create a model, "
+                "call create_document before inspecting or modifying the document. "
+                "If a tool reports no active document, recover by creating a document "
+                "for new geometry or opening the requested file. "
+                "General questions do not require creating a document."
+            )
         thread_start = self._request("thread/start", {
             "cwd": self._workspace.name,
             "ephemeral": True,

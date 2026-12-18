@@ -28,7 +28,8 @@ def test_model_catalog_follows_pages_and_skips_hidden_models():
 
 
 @pytest.mark.parametrize("model", ["", "chosen-model"])
-def test_turn_routes_to_selected_model(model):
+@pytest.mark.parametrize("can_create_document", [False, True])
+def test_turn_routes_to_selected_model(model, can_create_document):
     server = CodexAppServer(lambda: False)
     server._workspace = Mock(name="workspace")
     server._request = Mock(return_value={"thread": {"id": "t"}, "model": model or "default"})
@@ -38,13 +39,17 @@ def test_turn_routes_to_selected_model(model):
         {"method": "turn/completed", "params": {"threadId": "t", "turn": {"status": "completed"}}},
     ])
     on_text = Mock()
-    server.turn("Instructions", [{"role": "user", "content": "Hello"}], [], on_text, Mock(), model=model)
+    tools = [{"name": "create_document", "description": "Create a document",
+              "inputSchema": {"type": "object"}}] if can_create_document else []
+    server.turn("Instructions", [{"role": "user", "content": "Hello"}], tools, on_text, Mock(), model=model)
     method, params = server._request.call_args.args
     assert method == "thread/start"
     assert params["model"] == (model or None)
     assert params["modelProvider"] == "openai"
     assert not params["allowProviderModelFallback"]
-    assert params["dynamicTools"] == []
+    assert bool(params["dynamicTools"]) == can_create_document
+    assert ("call create_document before inspecting" in
+            params["baseInstructions"]) == can_create_document
     on_text.assert_called_once_with("OK")
 
 
@@ -56,6 +61,31 @@ def test_turn_rejects_unexpected_model_substitution():
     with pytest.raises(RuntimeError, match="instead of chosen-model"):
         server.turn("Instructions", [], [], Mock(), Mock(), model="chosen-model")
     server._send.assert_not_called()
+
+
+def test_codex_continues_past_legacy_tool_iteration_limit(monkeypatch):
+    from types import SimpleNamespace
+    from freecad_ai.ui.chat_widget import _CodexWorker
+
+    monkeypatch.setattr("freecad_ai.hooks.fire_hook", lambda *args: {})
+    registry = Mock()
+    registry.get.return_value.main_thread = False
+    registry.execute.return_value = SimpleNamespace(success=True, output="ok", error="")
+    worker = SimpleNamespace(
+        isInterruptionRequested=lambda: False,
+        _max_tool_turns=30,
+        _tool_results=[],
+        _tool_timeline=[],
+        _full_response="",
+        _emit=Mock(),
+        tool_call_started=Mock(),
+        tool_call_finished=Mock(),
+        registry=registry,
+    )
+    for i in range(31):
+        success, output = _CodexWorker._on_codex_tool(worker, "test_tool", {}, str(i))
+        assert success and output == "ok"
+    assert registry.execute.call_count == 31
 
 
 def test_desktop_codex_takes_precedence_over_old_path_cli(monkeypatch):

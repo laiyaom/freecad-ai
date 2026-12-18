@@ -440,6 +440,15 @@ def test_close_last_document_says_none_is_open(gui_app):
 
 # --- get_document_state(document=) (#152) -----------------------------------
 
+def test_state_without_open_document_explains_recovery(app):
+    from freecad_ai.tools import freecad_tools as ft
+    result = ft._handle_get_document_state()
+    assert not result.success
+    assert "create_document" in result.error
+    assert "open_document" in result.error
+    assert app.ActiveDocument is None
+
+
 def test_state_of_a_named_document_does_not_switch(app):
     from freecad_ai.tools import freecad_tools as ft
     app.newDocument("Other")

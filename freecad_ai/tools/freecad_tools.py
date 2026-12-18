@@ -3739,7 +3739,8 @@ def _handle_get_document_state(document: str = "") -> ToolResult:
         return ToolResult(
             success=False,
             output="",
-            error="No active document",
+            error=("No active document. For a new model, call create_document first; "
+                   "to inspect an existing file, call open_document."),
             data={},
         )
     ctx = get_document_context()

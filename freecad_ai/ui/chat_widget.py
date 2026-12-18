@@ -689,8 +689,6 @@ class _CodexWorker(_LLMWorker):
         if self.isInterruptionRequested():
             raise CodexInterrupted()
         turn = len(self._tool_results)
-        if self._max_tool_turns and turn >= self._max_tool_turns:
-            raise RuntimeError("Reached maximum tool call iterations")
         self._emit(self.tool_call_started, name, call_id)
         started = time.time()
         hook = fire_hook("pre_tool_use", {"tool_name": name, "arguments": arguments, "turn": turn})
@@ -2760,24 +2758,21 @@ class ChatDockWidget(QDockWidget):
             if self._worker and self._worker._tool_results:
                 self._auto_save_log()
 
-        # If tools ran successfully but the final LLM turn failed,
-        # generate a summary from the tool trace instead of just showing an error.
+        # Preserve the tool trace and the actual failure if a turn ends early.
         if self._worker and self._worker._tool_results:
             summary_parts = []
             for turn in self._worker._tool_results:
                 for tc, r in zip(turn["tool_calls"], turn["results"]):
                     summary_parts.append(f"- **{tc['name']}**: {r['content']}")
             summary = "\n".join(summary_parts)
+            error_summary = (
+                translate("ChatDockWidget", "Error: ") + error_msg + "\n\n" + summary
+            )
             self._append_html(render_message(
-                "assistant",
-                translate("ChatDockWidget",
-                          "All operations completed successfully:") + "\n\n" + summary
+                "assistant", error_summary
             ))
             # Store the summary in conversation
-            self.conversation.add_assistant_message(
-                translate("ChatDockWidget",
-                          "All operations completed successfully:") + "\n\n" + summary
-            )
+            self.conversation.add_assistant_message(error_summary)
             _attach_turn_notes(self.conversation.messages,
                                getattr(self, "_turn_start", None),
                                getattr(self, "_turn_notes", None))
