@@ -1368,7 +1368,11 @@ class ChatDockWidget(QDockWidget):
         layout.addWidget(self._attachment_strip)
 
         # ── Input area ──
-        input_layout = QHBoxLayout()
+        controls = QtWidgets.QGridLayout()
+        controls.setHorizontalSpacing(8)
+        controls.setVerticalSpacing(8)
+        for column in range(3):
+            controls.setColumnStretch(column, 1)
 
         self.input_edit = _ImageAwareTextEdit()
         self.input_edit.setPlaceholderText(translate("ChatDockWidget", "Describe what you want to create..."))
@@ -1385,7 +1389,7 @@ class ChatDockWidget(QDockWidget):
         self.input_edit.installEventFilter(self)
         self.input_edit.image_added.connect(self._on_image_added)
         self.input_edit.document_added.connect(self._on_document_added)
-        input_layout.addWidget(self.input_edit, 1)
+        controls.addWidget(self.input_edit, 0, 0, 1, 2)
 
         # Button column: attach + send
         btn_layout = QVBoxLayout()
@@ -1412,31 +1416,28 @@ class ChatDockWidget(QDockWidget):
         self.send_btn.clicked.connect(self._send_message)
         btn_layout.addWidget(self.send_btn)
 
-        input_layout.addLayout(btn_layout)
-
-        layout.addLayout(input_layout)
+        controls.addLayout(btn_layout, 0, 2)
 
         # ── Footer ──
-        footer = QHBoxLayout()
+        # Share the action column with Settings so its edges align at any width.
 
         new_chat_btn = QPushButton(translate("ChatDockWidget", "+ New Chat"))
         new_chat_btn.clicked.connect(self._new_chat)
-        footer.addWidget(new_chat_btn)
+        controls.addWidget(new_chat_btn, 1, 0)
 
         load_chat_btn = QPushButton(translate("ChatDockWidget", "Load"))
         load_chat_btn.setToolTip(translate("ChatDockWidget", "Load a previous chat session"))
         load_chat_btn.clicked.connect(self._load_chat)
-        footer.addWidget(load_chat_btn)
+        controls.addWidget(load_chat_btn, 1, 1)
 
-        footer.addStretch()
         self._settings_btn = QPushButton(translate("ChatDockWidget", "Settings"))
         self._settings_btn.clicked.connect(self._open_settings)
-        footer.addWidget(self._settings_btn)
+        controls.addWidget(self._settings_btn, 1, 2)
         self._theme_ui_conflict_buttons = [
             self._settings_btn, new_chat_btn, load_chat_btn,
         ]
 
-        layout.addLayout(footer)
+        layout.addLayout(controls)
 
         self.setWidget(container)
 
@@ -1455,8 +1456,7 @@ class ChatDockWidget(QDockWidget):
         """OpenDark/OpenLight theme packs inject global QPushButton styles that
         override padding/margins, causing button text to be clipped.
         Re-applying explicit padding via setStyleSheet restores correct sizing.
-        Each button keeps its construction-time setMaximumWidth(); only the
-        padding stylesheet is reapplied here.
+        The shared grid handles the button widths and alignment.
         """
         if theme_name.casefold() in _STYLESHEET_CONFLICT_THEMES:
             for btn in self._theme_ui_conflict_buttons:

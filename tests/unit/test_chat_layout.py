@@ -47,6 +47,14 @@ def test_chat_content_wraps_to_viewport(width, monkeypatch, tmp_config_dir):
         ]))
         app.processEvents()
 
+        settings, new_chat, load = dock._theme_ui_conflict_buttons
+        assert max(btn.width() for btn in (settings, new_chat, load)) - min(
+            btn.width() for btn in (settings, new_chat, load)
+        ) <= 1
+        assert settings.height() == new_chat.height() == load.height()
+        assert settings.geometry().left() == dock.send_btn.geometry().left()
+        assert settings.geometry().right() == dock.send_btn.geometry().right()
+
         display = dock.chat_display
         assert display.horizontalScrollBarPolicy() == QtCore.Qt.ScrollBarAlwaysOff
         assert display.horizontalScrollBar().maximum() == 0
