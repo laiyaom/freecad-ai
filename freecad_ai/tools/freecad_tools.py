@@ -4187,11 +4187,72 @@ EXPORT_MODEL = ToolDefinition(
 
 # ── execute_code ────────────────────────────────────────────
 
-def _handle_execute_code(code: str) -> ToolResult:
+def _build_isolated_solid(code, label):
+    """Build one component off-process and commit only the checked BREP."""
+    import tempfile
+    from ..core import executor
+    from ..core.active_document import get_synced_active_document
+
+    doc = get_synced_active_document()
+    if doc is None:
+        return ToolResult(success=False, output="", error="Call create_document first.")
+    warnings = executor._validate_code(code)
+    if warnings:
+        return ToolResult(success=False, output="", error="\n".join(warnings))
+    with tempfile.TemporaryDirectory(prefix="freecad-ai-part-") as tmp:
+        path = os.path.join(tmp, "component.brep")
+        script = f"""import Part, math
+{code}
+while result_shape.ShapeType == "Compound" and len(result_shape.childShapes()) == 1:
+    result_shape = result_shape.childShapes()[0]
+if (result_shape.isNull() or result_shape.ShapeType != 'Solid'
+        or not result_shape.isValid() or not math.isfinite(result_shape.Volume)
+        or result_shape.Volume <= 0):
+    raise ValueError('Expected one valid positive-volume Solid in result_shape')
+result_shape.exportBrep({path!r})
+_checked = Part.Shape()
+_checked.read({path!r})
+if _checked.ShapeType != "Solid" or not _checked.isValid():
+    raise ValueError("BREP verification failed")
+"""
+        ok, error = executor._sandbox_test(script, timeout=executor._configured_timeout(), required=True)
+        if not ok:
+            return ToolResult(success=False, output="", error=error)
+        worker = executor.modeling_worker.get()
+        if worker and worker.isInterruptionRequested():
+            return ToolResult(success=False, output="", error="Modeling cancelled")
+        if get_synced_active_document() is not doc:
+            return ToolResult(success=False, output="", error="Active document changed. Import cancelled.")
+        if doc.Objects:
+            executor._auto_save({}, include_unsaved=True)
+        import Part
+        shape = Part.Shape()
+        shape.read(path)
+        if shape.isNull() or shape.ShapeType != "Solid":
+            return ToolResult(success=False, output="", error="Invalid BREP import")
+
+        def insert(target):
+            if target is not doc:
+                raise RuntimeError("Document changed before import")
+            obj = target.addObject("Part::Feature", "Component")
+            obj.Label = label
+            obj.Shape = shape
+            return ToolResult(success=True, output=f"Imported validated solid {obj.Name} ({label})",
+                              data={"name": obj.Name, "document": doc.Name})
+
+        return _with_undo("Import " + label, insert)
+
+
+def _handle_execute_code(code: str, isolated_label: str = "") -> ToolResult:
     """Execute arbitrary Python code (fallback tool)."""
     from ..core.active_document import resolve_active_document
     from ..core.dangerous_mode import get_dangerous_mode
 
+    if isolated_label:
+        try:
+            return _build_isolated_solid(code, isolated_label)
+        except Exception as exc:
+            return ToolResult(success=False, output="", error=f"Isolated modeling failed: {exc}")
     before = resolve_active_document()
     result = execute_code(code, skip_safety=get_dangerous_mode().active)
     doc = resolve_active_document()
@@ -4217,6 +4278,10 @@ EXECUTE_CODE = ToolDefinition(
     category="general",
     parameters=[
         ToolParam("code", "string", "Python code to execute"),
+        ToolParam("isolated_label", "string", "For a complex standalone component, supply its label. "
+                  "Runs only in a clean subprocess with Part and App. Assign one valid Part solid "
+                  "to result_shape. Imports a static Part::Feature. No live document access.",
+                  required=False, default=""),
     ],
     handler=_handle_execute_code,
 )

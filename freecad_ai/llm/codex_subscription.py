@@ -1,5 +1,6 @@
 """Codex App Server transport for the chat dock."""
 
+from contextlib import contextmanager
 import json
 import os
 import queue
@@ -298,6 +299,61 @@ class CodexAppServer:
                     raise CodexInterrupted()
                 if turn["status"] != "completed":
                     raise RuntimeError((turn.get("error") or {}).get("message", "Codex turn failed."))
+                self.completed_thread = thread
                 return thread if persistent else ""
             elif message.get("id") == start_id and "error" in message:
                 raise RuntimeError(message["error"].get("message", "Codex could not start the turn."))
+
+
+class SubscriptionConnection:
+    """Keep one idle ChatGPT server per dock. Never share an in-flight RPC."""
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._idle = None
+        self._closed = False
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            server, self._idle = self._idle, None
+        if server:
+            threading.Thread(target=server.__exit__, args=(None,) * 3, daemon=True).start()
+
+    @contextmanager
+    def acquire(self, interrupted):
+        with self._lock:
+            if self._closed:
+                raise CodexInterrupted()
+            server, self._idle = self._idle, None
+        if server and server._process.poll() is not None:
+            server.__exit__(None, None, None)
+            server = None
+        fresh = server is None
+        if fresh:
+            server = CodexAppServer(interrupted).__enter__()
+        try:
+            server.interrupted = interrupted
+            server.completed_thread = ""
+            server.turn_dispatched = False
+            server.token_usage = {}
+            if not fresh:
+                account = server._request("account/read", {"refreshToken": False}).get("account")
+                if not account or account.get("type") != "chatgpt" or account != server.account:
+                    raise RuntimeError("ChatGPT account changed. Check your login and retry.")
+            if interrupted():
+                raise CodexInterrupted()
+            yield server
+            # Release the loaded thread so resume applies the next turn's
+            # model and instructions. Cleanup must never replay a finished turn.
+            if server.completed_thread:
+                try:
+                    server._request("thread/unsubscribe", {"threadId": server.completed_thread})
+                except (OSError, RuntimeError, CodexInterrupted):
+                    return
+            server.interrupted = lambda: False
+            with self._lock:
+                if not self._closed and self._idle is None:
+                    self._idle, server = server, None
+        finally:
+            if server is not None:
+                server.__exit__(None, None, None)

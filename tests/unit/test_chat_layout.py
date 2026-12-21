@@ -176,3 +176,39 @@ def test_table_format_and_streaming_scrollback(monkeypatch, tmp_config_dir):
         dock.close()
         dock.deleteLater()
         app.processEvents()
+
+
+def test_stream_batches_and_preserves_old_blocks(monkeypatch, tmp_config_dir):
+    import time
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    monkeypatch.setattr(chat_widget.ChatDockWidget, "_refresh_codex_models", lambda self: None)
+    dock = chat_widget.ChatDockWidget()
+    try:
+        dock.conversation.messages = [{"role": "user", "content": "old"}] * 100
+        dock._rerender_chat()
+        display = dock.chat_display
+        reader = display.document().find("old")
+        display.setTextCursor(reader)
+        dock._turn_start = len(dock.conversation.messages)
+        dock._turn_anchor = display.document().characterCount() - 1
+        dock._started_at = time.monotonic()
+        dock._first_token = None
+        dock._flush_count = dock._step_count = 0
+        dock._turn_open = True
+        dock._append_html("<p>streaming</p>")
+        for _ in range(1000):
+            dock._on_token("x")
+        assert dock._flush_count == 0
+        dock._append_html("<p>after</p>")
+        assert dock._flush_count == 1
+        assert "x" * 1000 in display.toPlainText()
+        dock._on_token("tail")
+        dock._on_response_finished("**completed**")
+        app.processEvents()
+        plain = display.toPlainText()
+        assert "streaming" not in plain and "tail" not in plain
+        assert plain.count("old") == 100 and plain.count("completed") == 1
+        assert display.textCursor().selectedText() == "old"
+        assert "2 updates" in dock._progress.toolTip()
+    finally:
+        dock.close()

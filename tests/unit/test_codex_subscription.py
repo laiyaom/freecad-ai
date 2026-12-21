@@ -436,3 +436,39 @@ def test_catalog_shares_inflight_and_cached_requests(monkeypatch):
     catalog.worker.error_occurred.emit("Sign in")
     catalog.worker.finished.emit()
     assert catalog.models is None and "Sign in" in catalog.status
+
+
+def test_connection_reuse_and_recovery(monkeypatch):
+    from freecad_ai.llm import codex_subscription as transport
+    servers = []
+
+    def create(interrupted):
+        server = Mock(account={"type": "chatgpt"})
+        server.__enter__ = Mock(return_value=server)
+        server.__exit__ = Mock()
+        server._process.poll.return_value = None
+        server._request.return_value = {"account": server.account}
+        servers.append(server)
+        return server
+
+    monkeypatch.setattr(transport, "CodexAppServer", create)
+    pool = transport.SubscriptionConnection()
+    with pool.acquire(lambda: False) as first:
+        first.turn_dispatched = True
+        first.token_usage = {"last": 100}
+        first.completed_thread = "sample"
+    first._request.assert_called_once_with("thread/unsubscribe", {"threadId": "sample"})
+    with pool.acquire(lambda: False) as second:
+        assert second is first and not second.turn_dispatched and not second.token_usage
+        second._process.poll.return_value = -9
+    with pytest.raises(transport.CodexInterrupted):
+        with pool.acquire(lambda: False) as third:
+            assert third is not first
+            raise transport.CodexInterrupted()
+    assert len(servers) == 2
+    for server in servers:
+        server.__exit__.assert_called_once()
+    pool.close()
+    with pytest.raises(transport.CodexInterrupted):
+        with pool.acquire(lambda: False):
+            pytest.fail("Closed pool accepted a turn")

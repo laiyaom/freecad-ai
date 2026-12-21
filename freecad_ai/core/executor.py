@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 import traceback
+import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from ..utils.proc import hidden_process_kwargs
@@ -546,28 +548,64 @@ def _build_child_script(code, *, document_path, result_path, mode="sandbox"):
     raise ValueError("unknown child-script mode: {!r}".format(mode))
 
 
+modeling_worker = ContextVar("modeling_worker", default=None)
+
+
 def _run_sandbox_process(*args, **kwargs):
-    """Wait for the child off the GUI thread, keeping paints and timers alive."""
+    """Allow cancellation while blocking reentrant edits to the live document."""
     if "FreeCADGui" in sys.modules:
-        from ..ui.compat import QtCore
-        app = QtCore.QCoreApplication.instance()
-        if app and QtCore.QThread.currentThread() == app.thread():
-            from concurrent.futures import ThreadPoolExecutor
+        from ..ui.compat import QtCore, QtWidgets
+        app = QtWidgets.QApplication.instance()
+        if isinstance(app, QtWidgets.QApplication) and QtCore.QThread.currentThread() == app.thread():
+            timeout = kwargs.pop("timeout")
+            kwargs.pop("capture_output")
+            worker = modeling_worker.get()
+            dialog = QtWidgets.QProgressDialog("Checking geometry…", "Cancel", 0, 0,
+                                                app.activeWindow())
+            dialog.setWindowModality(QtCore.Qt.ApplicationModal)
+            dialog.setWindowTitle("FreeCAD AI")
+            dialog.setMinimumDuration(500)
             loop = QtCore.QEventLoop()
             timer = QtCore.QTimer()
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                task = pool.submit(subprocess.run, *args, **kwargs)
-                timer.timeout.connect(lambda: loop.quit() if task.done() else None)
-                timer.start(50)
-                try:
-                    loop.exec_(QtCore.QEventLoop.ExcludeUserInputEvents)
-                finally:
-                    timer.stop()
-                return task.result()
+            started = time.monotonic()
+
+            def poll():
+                elapsed = time.monotonic() - started
+                if (proc.poll() is not None or elapsed >= timeout or dialog.wasCanceled()
+                        or (worker and worker.isInterruptionRequested())):
+                    loop.quit()
+                else:
+                    dialog.setLabelText(f"Checking geometry… {int(elapsed)} / {timeout} s")
+
+            try:
+                with tempfile.TemporaryFile() as errors, subprocess.Popen(
+                        *args, stdout=subprocess.DEVNULL, stderr=errors, **kwargs) as proc:
+                    timer.timeout.connect(poll)
+                    timer.start(50)
+                    try:
+                        dialog.setValue(0)
+                        loop.exec_()
+                    finally:
+                        timer.stop()
+                        if proc.poll() is None:
+                            proc.kill()
+                        proc.wait()
+                    if dialog.wasCanceled() or (worker and worker.isInterruptionRequested()):
+                        if worker:
+                            worker.requestInterruption()
+                        raise RuntimeError("Modeling cancelled by user")
+                    if time.monotonic() - started >= timeout:
+                        raise subprocess.TimeoutExpired(proc.args, timeout)
+                    errors.seek(0)
+                    return subprocess.CompletedProcess(proc.args, proc.returncode, b"", errors.read())
+            finally:
+                dialog.close()
+                dialog.deleteLater()
     return subprocess.run(*args, **kwargs)
 
 
-def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None) -> tuple:
+def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None,
+                  *, required=False) -> tuple:
     """Test code in a headless FreeCAD subprocess.
 
     Returns (safe: bool, error_message: str).
@@ -575,7 +613,7 @@ def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None
     """
     freecad_bin = _find_freecad_cmd()
     if not freecad_bin:
-        return True, ""  # Can't sandbox, let it through
+        return (False, "FreeCAD console unavailable") if required else (True, "")
 
     result_file = tempfile.mktemp(suffix=".json")
     script_file = tempfile.mktemp(suffix=".py")
@@ -650,7 +688,7 @@ def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None
                 pass
 
 
-def _auto_save(namespace: dict):
+def _auto_save(namespace: dict, *, include_unsaved=False):
     """Save a recovery copy of the active document before executing code.
 
     Snapshots live in the managed ``BACKUPS_DIR`` under the extension's config
@@ -665,24 +703,29 @@ def _auto_save(namespace: dict):
         from . import backups as backups_index
         from .active_document import resolve_active_document
         doc = resolve_active_document()
-        if not doc or not doc.FileName:
-            return  # Unsaved document, nothing to back up
+        if not doc or (not doc.FileName and not include_unsaved):
+            return
         original = doc.FileName
         original_label = getattr(doc, "Label", None)
         os.makedirs(BACKUPS_DIR, exist_ok=True)
-        stem = os.path.splitext(os.path.basename(original))[0]
-        tag = hashlib.sha1(original.encode("utf-8")).hexdigest()[:8]
+        stem = os.path.splitext(os.path.basename(original))[0] or doc.Name
+        source = original or f"unsaved-{os.getpid()}-{doc.Name}-{id(doc)}"
+        tag = hashlib.sha1(source.encode("utf-8")).hexdigest()[:8]
         backup = os.path.join(
             BACKUPS_DIR, f"{stem}.{tag}{backups_index.SNAPSHOT_SUFFIX}")
-        doc.saveAs(backup)
-        # saveAs repoints FileName at the snapshot; restore the exact original
-        # so the path can't compound across calls (the #45 accretion).
-        doc.FileName = original
-        # It renames the document too — Label becomes the snapshot's stem, so
-        # the tree would read "part.4e8d53db.ai-backup" and the user's next
-        # ordinary save would write that name into their file.
-        if original_label is not None:
-            doc.Label = original_label
+        if include_unsaved:
+            if doc.saveCopy(backup) is False or not os.path.isfile(backup):
+                raise RuntimeError("Could not save recovery copy")
+        else:
+            doc.saveAs(backup)
+            # saveAs repoints FileName at the snapshot; restore the exact original
+            # so the path can't compound across calls (the #45 accretion).
+            doc.FileName = original
+            # It renames the document too — Label becomes the snapshot's stem, so
+            # the tree would read "part.4e8d53db.ai-backup" and the user's next
+            # ordinary save would write that name into their file.
+            if original_label is not None:
+                doc.Label = original_label
         # Only now: the snapshot cannot say where it came from (FileName is a
         # transient property, the tag is a one-way hash), so this note is the
         # whole of what makes it restorable (#49). It is still the lesser
@@ -697,7 +740,9 @@ def _auto_save(namespace: dict):
             cfg.max_retention_age_days,
         )
     except Exception:
-        pass  # Best-effort
+        if include_unsaved:
+            raise
+        # Ordinary live execution uses best-effort snapshots.
 
 
 _DEFAULT_EXECUTION_TIMEOUT = 30

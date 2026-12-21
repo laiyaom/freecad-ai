@@ -129,6 +129,8 @@ FREECAD_AI_CONFIG_DIR=~/work/freecad-ai-profile-1 freecad
 
 ## Usage
 
+ChatGPT subscription turns reuse an idle Codex app server. The panel batches streaming text and formats the latest turn on completion. Hover over the status line for first-text latency, update count, tool count and render time.
+
 ### Plan Mode
 
 Type a request like *"Create a box 50mm x 30mm x 20mm"*. The AI generates Python code and displays it for review. Click **Execute** to run it, **Check** to run the sandbox validation (catches FreeCAD C++-console errors and invalid shapes without touching the live document), or **Fix with AI** to loop the code plus a prompt back to the LLM for correction. **Copy** copies to clipboard.
@@ -141,6 +143,8 @@ Same workflow, but with two execution paths:
 - **Code generation** (fallback): When tools are disabled or the LLM generates code blocks instead, code executes with the same safety layers as before (static validation, subprocess sandbox, undo transactions).
 
 Tool calling is enabled by default. Disable it by setting `enable_tools: false` in `<FreeCADAI dir>/config.json`.
+
+For complex standalone parts in Act mode, the assistant can call `execute_code` once per component with `isolated_label` and Python assigning a single solid to `result_shape`. The console child validates and exports the solid. Cancel in the progress dialog to discard that step. A failed, cancelled or timed-out child never triggers live replay. Each successful import creates an undoable static Part feature and takes a recovery copy first for nonempty documents. Use structured tools for parametric features. Normal live Python and native recomputes still run inside FreeCAD after preflight. Process isolation protects against child crashes and does not restrict filesystem access.
 
 ### Available Tools
 
@@ -188,7 +192,7 @@ Tool calling is enabled by default. Disable it by setting `enable_tools: false` 
 | `delete_object` | Delete an object (a Body with its features); refuses while other objects still use it |
 | `export_model` | Export to STL, STEP, or IGES |
 | `import_file` | Import STEP, IGES, BREP, STL, OBJ, DXF or SVG; drawings can become a sketch in a Body |
-| `execute_code` | Fallback: run arbitrary Python |
+| `execute_code` | Fallback Python. Set `isolated_label` for a new standalone solid built in a separate FreeCAD process. |
 | `undo` | Undo last N operations, or undo until a named transaction |
 | `redo` | Redo previously undone operations |
 | `undo_history` | Show the undo/redo stack with named transactions |

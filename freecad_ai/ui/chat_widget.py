@@ -654,6 +654,7 @@ class _CodexWorker(_LLMWorker):
         self.model, self.effort = self._work.codex_selection or (
             cfg.selected_codex_model, cfg.selected_codex_effort)
         self.api_key = cfg.codex_auth_key
+        self._connection = getattr(kwargs.get("parent"), "_subscription_connection", None)
         self.completed_thread_id = ""
         self.tools_digest = ""
         self.retry_checkpoint = None
@@ -700,9 +701,13 @@ class _CodexWorker(_LLMWorker):
             elif checkpoint:
                 self._emit(self.fallback_note, translate(
                     "ChatDockWidget", "Codex started a new thread because the available tools changed."))
-            server = CodexAppServer(self.isInterruptionRequested, api_key=self.api_key)
+            connection = getattr(self, "_connection", None)
+            lease = (connection.acquire(self.isInterruptionRequested)
+                     if connection and self.api_key is None else
+                     CodexAppServer(self.isInterruptionRequested, api_key=self.api_key))
+            server = None
             try:
-                with server:
+                with lease as server:
                     self.completed_thread_id = server.turn(
                         self.system_prompt, messages, tools,
                         self._on_codex_text, self._on_codex_tool,
@@ -716,7 +721,7 @@ class _CodexWorker(_LLMWorker):
                 # A connection/login/resume failure before turn/start has
                 # not changed the acknowledged native conversation.
                 self.token_usage = getattr(server, "token_usage", {})
-                if server.turn_dispatched:
+                if server and server.turn_dispatched:
                     self.retry_checkpoint = None
             self._emit(self.response_finished, self._full_response)
         except CodexInterrupted:
@@ -1164,7 +1169,6 @@ class ChatDockWidget(QDockWidget):
         self._suppress_history_reset = False  # set True around programmatic
                                               # _set_input_text() to guard a
                                               # future textChanged-based reset
-        self._streaming_html = ""
         self._retry_count = 0
         self._anchor_connected = False
         self._tool_registry = None
@@ -1237,6 +1241,8 @@ class ChatDockWidget(QDockWidget):
 
     def _mark_shutdown(self):
         self._shutting_down = True
+        if getattr(self, "_subscription_connection", None):
+            self._subscription_connection.close()
         running = [self._worker, getattr(self, "_compaction_worker", None)]
         for worker in running + list(self._detached_workers):
             # Close and aboutToQuit both land here: keep each thread once.
@@ -1402,6 +1408,12 @@ class ChatDockWidget(QDockWidget):
         self._progress.setWordWrap(True)
         self._progress.hide()
         layout.addWidget(self._progress)
+        from ..llm.codex_subscription import SubscriptionConnection
+        self._subscription_connection = SubscriptionConnection()
+        self._pending_chunks = []
+        self._stream_timer = QtCore.QTimer(self)
+        self._stream_timer.setSingleShot(True)
+        self._stream_timer.timeout.connect(self._flush_stream)
         self._progress_timer = QtCore.QTimer(self)
         self._progress_timer.timeout.connect(self._update_progress)
 
@@ -2494,7 +2506,10 @@ class ChatDockWidget(QDockWidget):
     def _start_worker(self, conversation, system_prompt, **worker_kwargs):
         """Open the AI bubble and start a worker on ``conversation``."""
         self._set_loading(True)
-        self._streaming_html = ""
+        self._turn_anchor = (self.chat_display.document().characterCount() - 1
+                             if hasattr(self, "_stream_timer") else None)
+        self._first_token = None
+        self._flush_count = self._step_count = 0
         colors = _get_theme_colors()
         self._append_html(
             render_message_header(translate("MessageView", "AI"), colors["assistant_label"])
@@ -2643,6 +2658,8 @@ class ChatDockWidget(QDockWidget):
         """Handle a thinking/reasoning delta — render dimmed."""
         if not self._from_current_worker():
             return
+        if getattr(self, "_pending_chunks", None):
+            self._flush_stream()
         colors = _get_theme_colors()
         if not self._in_thinking:
             self._in_thinking = True
@@ -2665,7 +2682,24 @@ class ChatDockWidget(QDockWidget):
         """Append streamed text without moving the reader's selection."""
         if not self._from_current_worker():
             return
-        self._streaming_html += chunk
+        if getattr(self, "_turn_open", False) and hasattr(self, "_stream_timer"):
+            if self._first_token is None:
+                self._first_token = time.monotonic() - self._started_at
+            self._pending_chunks.append(chunk)
+            if not self._stream_timer.isActive():
+                self._stream_timer.start(35)
+            return
+        self._insert_stream(chunk)
+
+    def _flush_stream(self):
+        if self._pending_chunks:
+            self._stream_timer.stop()
+            chunk = "".join(self._pending_chunks)
+            self._pending_chunks.clear()
+            self._flush_count += 1
+            self._insert_stream(chunk)
+
+    def _insert_stream(self, chunk):
         with self._chat_end() as cursor:
             if self._in_thinking:
                 self._in_thinking = False
@@ -2754,8 +2788,16 @@ class ChatDockWidget(QDockWidget):
         if self._worker and self._worker._tool_results:
             self._auto_save_log()
 
-        # Re-render the full chat to get proper code block formatting
-        self._rerender_chat()
+        started = time.monotonic()
+        anchor = getattr(self, "_turn_anchor", None)
+        self._rerender_chat(anchor=anchor)
+        if anchor is not None:
+            first = f"{self._first_token:.2f}s" if self._first_token is not None else "—"
+            stats = (f"First text {first} · {self._flush_count} updates · "
+                     f"{self._step_count} tools · render {(time.monotonic()-started)*1000:.1f} ms"
+                     f" · total {time.monotonic()-self._started_at:.2f}s")
+            self._progress.setToolTip(stats)
+            logger.info("Chat timings: %s", stats)
 
         # Warn when the model ran out of output budget mid-answer. Without this
         # the plan just stops mid-line with no explanation (issue #50).
@@ -2917,7 +2959,10 @@ class ChatDockWidget(QDockWidget):
         """Render tool call start in the chat."""
         if not self._from_current_worker():
             return
-        self._phase = "Running " + tool_name
+        self._step_count = getattr(self, "_step_count", 0) + 1
+        self._phase = f"Step {self._step_count} · {tool_name}"
+        if hasattr(self, "_progress"):
+            self._update_progress()
         self._append_html(render_tool_call(tool_name, call_id, started=True))
 
     @Slot(str, str, bool, str)
@@ -2974,7 +3019,12 @@ class ChatDockWidget(QDockWidget):
                 arguments = json.loads(arguments_json)
             except json.JSONDecodeError:
                 arguments = {}
-            tool_result = self._tool_registry.execute(tool_name, arguments)
+            from ..core.executor import modeling_worker
+            token = modeling_worker.set(worker)
+            try:
+                tool_result = self._tool_registry.execute(tool_name, arguments)
+            finally:
+                modeling_worker.reset(token)
             result = {
                 "success": tool_result.success,
                 "output": tool_result.output,
@@ -3173,23 +3223,31 @@ class ChatDockWidget(QDockWidget):
 
     def _append_html(self, html_str):
         """Append a message without interrupting scrollback."""
+        if getattr(self, "_pending_chunks", None):
+            self._flush_stream()
         with self._chat_end() as cursor:
             if cursor.block().length() > 1:
                 cursor.insertBlock(QtGui.QTextBlockFormat(), QtGui.QTextCharFormat())
             cursor.insertHtml(html_str)
 
-    def _rerender_chat(self):
-        """Re-render the entire chat history with proper formatting."""
+    def _rerender_chat(self, anchor=None):
+        """Format only the completed turn, or rebuild on history changes."""
+        self._turn_anchor = None
         try:
+            messages = self.conversation.messages
+            if anchor is not None and 0 <= anchor < self.chat_display.document().characterCount():
+                messages = messages[self._turn_start:]
+            else:
+                anchor = None
             html_parts = []
             mode = get_config().mode
             tool_results = {
                 msg["tool_call_id"]: msg.get("content", "")
-                for msg in self.conversation.messages
+                for msg in messages
                 if msg["role"] == "tool_result"
             }
 
-            for msg in self.conversation.messages:
+            for msg in messages:
                 for note in msg.get("notes", ()):
                     html_parts.append(_render_note(note))
                 if msg["role"] == "tool_result":
@@ -3224,7 +3282,20 @@ class ChatDockWidget(QDockWidget):
             scrollbar = self.chat_display.verticalScrollBar()
             old_position = scrollbar.value()
             follow = old_position == scrollbar.maximum()
-            self.chat_display.setHtml(full_html)
+            if anchor is None:
+                self.chat_display.setHtml(full_html)
+            else:
+                with self._chat_end() as cursor:
+                    cursor.beginEditBlock()
+                    try:
+                        cursor.setPosition(anchor)
+                        cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
+                        cursor.removeSelectedText()
+                        if cursor.block().length() > 1:
+                            cursor.insertBlock(QtGui.QTextBlockFormat(), QtGui.QTextCharFormat())
+                        cursor.insertHtml(full_html)
+                    finally:
+                        cursor.endEditBlock()
             scrollbar.setValue(scrollbar.maximum() if follow else old_position)
         except Exception:
             logger.exception("Failed to render chat history")
@@ -3298,9 +3369,12 @@ class ChatDockWidget(QDockWidget):
 
     def _set_loading(self, loading):
         """Enable/disable input while LLM is processing."""
+        if getattr(self, "_pending_chunks", None):
+            self._flush_stream()
         colors = _get_theme_colors()
         if loading:
             self._phase = "Thinking"
+            self._progress.setToolTip("")
             self._progress.show()
             self._started_at = time.monotonic()
             self._progress_timer.start(1000)

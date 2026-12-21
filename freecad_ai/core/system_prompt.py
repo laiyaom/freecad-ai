@@ -285,6 +285,7 @@ doc.recompute()
 
 CODE_CONVENTIONS_TOOLS = """\
 ## Important FreeCAD Notes
+- Split complex models into components. For standalone solids requiring Python, use execute_code with isolated_label and result_shape, one component per step. Verify before continuing. Never retry a crashed operation live. Use structured tools for editable features.
 - For Python edits use App.ActiveDocument, body.newObject() for PartDesign, then doc.recompute(). Check the resulting shape and propagate errors for rollback.
 - Prefer primitives for basic solids. Avoid full-circle revolutions and coincident boolean faces. Preserve specified dimensions."""
 
