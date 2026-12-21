@@ -31,6 +31,12 @@ def qapp():
     return app
 
 
+@pytest.fixture(autouse=True)
+def no_subscription_network(monkeypatch):
+    from freecad_ai.ui.settings_pages.codex_page import SubscriptionPage
+    monkeypatch.setattr(SubscriptionPage, "_refresh_models", lambda self: None)
+
+
 @pytest.fixture
 def dialog(qapp, tmp_config_dir):
     dlg = SettingsDialog()
@@ -171,6 +177,39 @@ def test_subscription_toggle_keeps_selected_api(qapp, tmp_config_dir):
         assert not cfg.subscription_enabled
         assert cfg.chat_backend == "provider"
         assert cfg.active_profile == "openai"
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+
+def test_subscription_model_and_effort_are_saved_and_follow_the_catalog(qapp, tmp_config_dir):
+    from freecad_ai.config import get_config, load_config
+
+    cfg = get_config()
+    cfg.codex_model = "first"
+    cfg.codex_reasoning_effort = "high"
+    dlg = SettingsDialog(tabbed=True)
+    catalog = [
+        {"model": "first", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
+        {"model": "second", "supportedReasoningEfforts": [{"reasoningEffort": "medium"}]},
+    ]
+    try:
+        page = dlg.codex_page
+        assert page.model_combo.currentData() == "first"
+        assert page.effort_combo.currentData() == "high"
+        page._on_models(catalog, "first")
+        page.model_combo.setCurrentIndex(page.model_combo.findData("second"))
+        assert page.effort_combo.findData("high") == -1
+        assert page.effort_combo.currentData() == ""
+        page.effort_combo.setCurrentIndex(page.effort_combo.findData("medium"))
+        assert cfg.codex_model == "first"
+        dlg._save()
+        assert cfg.codex_model == "second"
+        assert cfg.codex_reasoning_effort == "medium"
+        saved = load_config()
+        assert saved.codex_model == "second"
+        assert saved.codex_reasoning_effort == "medium"
     finally:
         dlg.close()
         dlg.deleteLater()

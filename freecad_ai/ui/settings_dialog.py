@@ -1,7 +1,5 @@
-"""The workbench's Settings dialog (gear button, FreeCADAI_OpenSettings).
-
-The shared preferences pages own each field; Save writes only changes.
-The chat settings present connection and behavior pages as tabs.
+"""Settings dialog hosting shared preference pages.
+Each page owns its fields; Save writes only changes.
 """
 
 from .compat import QtCore, QtWidgets
@@ -64,6 +62,8 @@ class SettingsDialog(QDialog):
         OK has already folded it into its own save, so this writes only
         when nothing else did.
         """
+        if getattr(self, "codex_page", None) is not None:
+            self.codex_page.stop_refresh()
         if self._remember_size():
             save_current_config()
         super().done(result)

@@ -58,6 +58,7 @@ from .message_view import (
     render_truncation_warning,
 )
 from .code_review_dialog import CodeReviewDialog
+from .codex_models import CodexModelsWorker, fill_model_combo, fill_effort_combo
 
 
 logger = logging.getLogger(__name__)
@@ -636,27 +637,6 @@ class _LLMWorker(QThread):
         self._pending_result = result
         self._tool_result_wait.wakeAll()
         self._tool_result_ready.unlock()
-
-
-class _CodexModelsWorker(QThread):
-    models_ready = Signal(object, str)
-    error_occurred = Signal(str)
-
-    def __init__(self, parent, key):
-        super().__init__(parent)
-        self.key = key
-
-    def run(self):
-        from ..llm.codex_subscription import CodexAppServer, CodexInterrupted
-        try:
-            with CodexAppServer(self.isInterruptionRequested, api_key=self.key[1]) as server:
-                models = server.list_models()
-                configured_model = server.configured_model()
-            self.models_ready.emit(models, configured_model)
-        except CodexInterrupted:
-            pass
-        except Exception as e:
-            self.error_occurred.emit(str(e))
 
 
 class _CodexWorker(_LLMWorker):
@@ -2019,20 +1999,16 @@ class ChatDockWidget(QDockWidget):
         self._provider_model_label.setVisible(not cfg.uses_codex)
         self._provider_model_label.setText(cfg.provider.model)
         key = self._codex_key(cfg)
-        if key != self._codex_catalog_key:
+        changed = key != self._codex_catalog_key
+        if changed:
             self._codex_catalog_key = key
             self._codex_models = None
             self._codex_configured_model = ""
-            if cfg.uses_codex:
-                model = cfg.selected_codex_model
-                self.codex_model_combo.blockSignals(True)
-                self.codex_model_combo.clear()
-                self.codex_model_combo.addItem("Codex default", "")
-                if model:
-                    self.codex_model_combo.addItem(model, model)
-                    self.codex_model_combo.setCurrentIndex(1)
-                self.codex_model_combo.blockSignals(False)
-                self._sync_codex_efforts()
+        if cfg.uses_codex:
+            fill_model_combo(self.codex_model_combo, self._codex_models,
+                             cfg.selected_codex_model)
+            self._sync_codex_efforts()
+            if changed:
                 self._refresh_codex_models()
 
     def _on_connection_changed(self, index):
@@ -2058,7 +2034,7 @@ class ChatDockWidget(QDockWidget):
             return
         self._codex_refresh_btn.setEnabled(False)
         self._codex_refresh_btn.setText("…")
-        worker = _CodexModelsWorker(self, key)
+        worker = CodexModelsWorker(self, key)
         self._codex_models_worker = worker
         worker.models_ready.connect(self._on_codex_models)
         worker.error_occurred.connect(self._on_codex_models_error)
@@ -2071,20 +2047,8 @@ class ChatDockWidget(QDockWidget):
             return
         self._codex_models = models
         self._codex_configured_model = configured_model
-        selected = get_config().selected_codex_model
-        self.codex_model_combo.blockSignals(True)
-        self.codex_model_combo.clear()
-        self.codex_model_combo.addItem("Codex default", "")
-        for model in models:
-            # The canonical model ID is the value sent to thread/start.
-            self.codex_model_combo.addItem(model["model"], model["model"])
-            self.codex_model_combo.setItemData(
-                self.codex_model_combo.count() - 1,
-                model.get("displayName", model["model"]), Qt.ToolTipRole)
-        if selected and self.codex_model_combo.findData(selected) < 0:
-            self.codex_model_combo.addItem(f"{selected} (not listed)", selected)
-        self.codex_model_combo.setCurrentIndex(self.codex_model_combo.findData(selected))
-        self.codex_model_combo.blockSignals(False)
+        fill_model_combo(self.codex_model_combo, models,
+                         get_config().selected_codex_model)
         self.codex_model_combo.setToolTip("Select a model available for the selected Codex access method.")
         self._sync_codex_efforts()
 
@@ -2118,30 +2082,13 @@ class ChatDockWidget(QDockWidget):
     def _sync_codex_efforts(self):
         cfg = get_config()
         combo = self.codex_effort_combo
-        selected = cfg.selected_codex_effort
-        model_id = cfg.selected_codex_model or self._codex_configured_model
-        model = next((m for m in self._codex_models or []
-                      if m["model"] == model_id
-                      or (not model_id and m.get("isDefault"))), None)
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItem("Default", "")
-        combo.setItemData(0, "Use Codex's configured reasoning effort.", Qt.ToolTipRole)
-        if model:
-            for option in model.get("supportedReasoningEfforts", []):
-                effort = option["reasoningEffort"]
-                combo.addItem(effort, effort)
-                combo.setItemData(combo.count() - 1, option.get("description", ""),
-                                  Qt.ToolTipRole)
-        elif self._codex_models is None and selected:
-            # Keep the saved selection until the account catalog arrives.
-            combo.addItem(selected, selected)
-        index = combo.findData(selected)
-        combo.setCurrentIndex(max(0, index))
-        combo.blockSignals(False)
+        selected = fill_effort_combo(combo, self._codex_models,
+                                     self._codex_configured_model,
+                                     cfg.selected_codex_model,
+                                     cfg.selected_codex_effort)
         combo.setEnabled(not self._turn_open and combo.count() > 1)
-        if index < 0:
-            cfg.selected_codex_effort = ""
+        if selected != cfg.selected_codex_effort:
+            cfg.selected_codex_effort = selected
             save_current_config()
 
     def _on_codex_effort_changed(self, index):

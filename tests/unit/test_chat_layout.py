@@ -77,3 +77,26 @@ def test_chat_content_wraps_to_viewport(width, monkeypatch, tmp_config_dir):
         dock.close()
         dock.deleteLater()
         app.processEvents()
+
+
+def test_subscription_defaults_refresh_the_active_chat_picker(monkeypatch, tmp_config_dir):
+    from freecad_ai.config import get_config, notify_config_changed
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    monkeypatch.setattr(chat_widget.ChatDockWidget, "_refresh_codex_models", lambda self: None)
+    cfg = get_config()
+    dock = chat_widget.ChatDockWidget()
+    try:
+        dock._codex_models = [
+            {"model": "first", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
+            {"model": "second", "supportedReasoningEfforts": [{"reasoningEffort": "medium"}]},
+        ]
+        cfg.codex_model = "second"
+        cfg.codex_reasoning_effort = "medium"
+        notify_config_changed()
+        assert dock.codex_model_combo.currentData() == "second"
+        assert dock.codex_effort_combo.currentData() == "medium"
+    finally:
+        dock.close()
+        dock.deleteLater()
+        app.processEvents()
