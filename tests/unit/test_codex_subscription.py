@@ -312,20 +312,26 @@ def test_api_login_uses_isolated_home_and_cleans_it(monkeypatch):
     assert module.os.environ["CODEX_HOME"] == "/shared-user-codex-home"
 
 
-def test_default_install_uses_subscription_and_openai_api_preset(tmp_config_dir):
+def test_default_install_uses_subscription_without_api_profiles(tmp_config_dir):
     from freecad_ai.config import load_config, save_config, ProviderConfig
 
     fresh = load_config()
     assert fresh.chat_backend == "codex"
-    assert fresh.active_profile == "openai"
-    assert fresh.provider.name == "openai"
-    assert fresh.provider.model
-    save_config(AppConfig(chat_backend="codex"))
-    assert load_config().active_profile == "openai"
+    assert fresh.profiles == {}
+    assert fresh.active_profile == ""
+    assert "provider" not in fresh.to_dict()
+    save_config(fresh)
+    assert load_config().profiles == {}
     preset = ProviderConfig()
     preset.apply_preset("openai")
-    save_config(AppConfig(chat_backend="codex", profiles={"anthropic": preset}))
-    assert load_config().active_profile == "openai"
+    for label, profile in (("anthropic", ProviderConfig()),
+                           ("anthropic", preset), ("openai", preset)):
+        save_config(AppConfig(chat_backend="codex", profiles={label: profile}))
+        assert load_config().profiles == {}
+    local = ProviderConfig()
+    local.apply_preset("ollama")
+    save_config(AppConfig(chat_backend="codex", profiles={"local": local}))
+    assert load_config().profiles == {"local": local}
     configured = AppConfig(chat_backend="codex",
                            profiles={"anthropic": ProviderConfig(api_key="example")})
     save_config(configured)
@@ -333,3 +339,12 @@ def test_default_install_uses_subscription_and_openai_api_preset(tmp_config_dir)
     configured.chat_backend = "provider"
     save_config(configured)
     assert load_config().chat_backend == "provider"
+
+
+def test_unconfigured_codex_api_selection_returns_to_subscription(tmp_config_dir):
+    from freecad_ai.config import load_config, save_config
+
+    save_config(AppConfig(chat_backend="codex_api"))
+    assert load_config().chat_backend == "codex"
+    save_config(AppConfig(chat_backend="codex_api", codex_api_key="example"))
+    assert load_config().chat_backend == "codex_api"

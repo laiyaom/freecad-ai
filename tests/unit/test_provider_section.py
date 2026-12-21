@@ -696,3 +696,29 @@ class TestThinking:
         section.commit()
         assert section.profiles()["cloud"].thinking == typed
 
+
+
+def test_subscription_can_add_and_remove_its_first_api_profile(section):
+    cfg = AppConfig(chat_backend="codex")
+    section.load(cfg)
+    assert section.profile_combo.count() == 0
+    assert section._profile_details.isHidden()
+    assert not section.is_dirty()
+
+    section._on_profile_add()
+    label = section.current_label()
+    assert section.active_label() == label
+    assert section.current_provider_name() == "custom"
+    assert section.model_edit.text() == ""
+    assert not section._profile_details.isHidden()
+    section.apply_to(cfg)
+    assert label in cfg.profiles
+
+    section._delete_profile(label)
+    section._refresh_profile_combo()
+    section._show_profile(section.active_label())
+    section.apply_to(cfg)
+    assert cfg.profiles == {}
+    assert cfg.active_profile == ""
+    assert cfg.chat_backend == "codex"
+    assert section._profile_details.isHidden()

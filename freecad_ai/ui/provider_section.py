@@ -101,10 +101,12 @@ class ProviderSection(QWidget):
         self._fallback_profiles = []
         self._current_profile_label = None
         self._baseline = None
+        self._allow_empty_profiles = False
         self._pending_rerank = None
         # The profile whose provider switch recorded _pending_rerank.
         self._pending_rerank_label = None
         self._build_ui()
+        self.profileShown.connect(self._update_profile_visibility)
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -128,6 +130,13 @@ class ProviderSection(QWidget):
                   self.profile_delete_btn):
             profile_row.addWidget(b)
         provider_layout.addRow(translate("SettingsDialog", "Profile:"), profile_row)
+        self.profile_combo.setPlaceholderText(translate("SettingsDialog", "No API profiles"))
+
+        # Keep the profile selector available when no API connection exists.
+        self._profile_details = QWidget()
+        details_layout = QFormLayout(self._profile_details)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        provider_layout.addRow(self._profile_details)
 
         # Selecting a profile in the combo means "edit this one". Chat runs
         # on the profile this box is ticked for, and nothing else moves it.
@@ -141,7 +150,7 @@ class ProviderSection(QWidget):
             "exactly one."))
         self.profile_active_check.toggled.connect(
             self._on_profile_active_toggled)
-        provider_layout.addRow("", self.profile_active_check)
+        details_layout.addRow("", self.profile_active_check)
 
         self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
         self.profile_add_btn.clicked.connect(self._on_profile_add)
@@ -151,7 +160,7 @@ class ProviderSection(QWidget):
         self.provider_combo = QComboBox()
         self.provider_combo.addItems([n.capitalize() for n in get_provider_names()])
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
-        provider_layout.addRow(translate("SettingsDialog", "Provider:"), self.provider_combo)
+        details_layout.addRow(translate("SettingsDialog", "Provider:"), self.provider_combo)
 
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.Password)
@@ -163,16 +172,16 @@ class ProviderSection(QWidget):
             "  cmd:some command        — run command, use stdout as the key\n"
             "Example: cmd:secret-tool lookup service freecad-ai username anthropic"
         ))
-        provider_layout.addRow(translate("SettingsDialog", "API Key:"), self.api_key_edit)
+        details_layout.addRow(translate("SettingsDialog", "API Key:"), self.api_key_edit)
 
         self.base_url_edit = QLineEdit()
         self.base_url_edit.setPlaceholderText("https://api.example.com/v1")
-        provider_layout.addRow(translate("SettingsDialog", "Base URL:"), self.base_url_edit)
+        details_layout.addRow(translate("SettingsDialog", "Base URL:"), self.base_url_edit)
 
         self.model_edit = QLineEdit()
         self.model_edit.setPlaceholderText(translate("SettingsDialog", "Model name"))
         self.model_edit.editingFinished.connect(self._on_model_edited)
-        provider_layout.addRow(translate("SettingsDialog", "Model:"), self.model_edit)
+        details_layout.addRow(translate("SettingsDialog", "Model:"), self.model_edit)
 
         # Vision support. A profile field, not a global one: it describes
         # this profile's model, and Test Connection probes whichever
@@ -204,7 +213,7 @@ class ProviderSection(QWidget):
         vision_layout.addWidget(self._vision_reset_btn)
 
         vision_layout.addStretch()
-        provider_layout.addRow(translate("SettingsDialog", "Vision:"),
+        details_layout.addRow(translate("SettingsDialog", "Vision:"),
                                vision_layout)
 
         # Compaction threshold for this profile's model (#103). A profile
@@ -220,7 +229,7 @@ class ProviderSection(QWidget):
                       "Compact older messages once the conversation is "
                       "estimated above this many tokens.\n"
                       "\"Use global\" takes the value from Behavior → Limits."))
-        provider_layout.addRow(translate("SettingsDialog", "Compact above:"),
+        details_layout.addRow(translate("SettingsDialog", "Compact above:"),
                                self.compact_above_spin)
 
         # Thinking for this profile's model (#108). Editable: the list is
@@ -238,7 +247,7 @@ class ProviderSection(QWidget):
                       "Sent to the vendor as-is. Anthropic: a level uses "
                       "adaptive thinking, a number is a token budget.\n"
                       "Use Test Connection to check a value."))
-        provider_layout.addRow(translate("SettingsDialog", "Thinking:"),
+        details_layout.addRow(translate("SettingsDialog", "Thinking:"),
                                self.thinking_combo)
         self._global_thinking = "off"
         self._fill_thinking_combo("anthropic")
@@ -313,6 +322,7 @@ class ProviderSection(QWidget):
         # Named in the "Use global" row's tooltip.
         self._global_thinking = cfg.thinking
         self._profiles = copy.deepcopy(cfg.profiles)
+        self._allow_empty_profiles = cfg.uses_codex
         self._active_profile = cfg.active_profile
         self._utility_profiles = dict(cfg.utility_profiles)
         self._fallback_profiles = list(cfg.fallback_profiles)
@@ -455,11 +465,11 @@ class ProviderSection(QWidget):
         """Remove a profile, leaving nothing pointing at it."""
         if label not in self._profiles:
             raise ValueError(f"No profile named {label!r}")
-        if len(self._profiles) == 1:
+        if len(self._profiles) == 1 and not getattr(self, "_allow_empty_profiles", False):
             raise ValueError("At least one profile is required")
         del self._profiles[label]
         if self._active_profile == label:
-            self._active_profile = next(iter(self._profiles))
+            self._active_profile = next(iter(self._profiles), "")
         for utility, mapped in list(self._utility_profiles.items()):
             if mapped == label:
                 self._utility_profiles[utility] = ""
@@ -597,7 +607,12 @@ class ProviderSection(QWidget):
         while label in self._profiles:
             label, n = f"{base} {n}", n + 1
         self._commit_profile_fields()
-        self._profiles[label] = ProviderConfig()
+        if not self._profiles:
+            self._active_profile = label
+        if getattr(self, "_allow_empty_profiles", False):
+            self._profiles[label] = ProviderConfig(name="custom", base_url="", model="")
+        else:
+            self._profiles[label] = ProviderConfig()
         # Selected for editing, not made active. _show_profile first, so
         # the refresh below finds _current_profile_label already pointing
         # at the new profile and selects it.
@@ -800,10 +815,24 @@ class ProviderSection(QWidget):
             finally:
                 self.provider_combo.blockSignals(False)
 
+    def _update_profile_visibility(self, prof):
+        has_profile = prof is not None
+        self._profile_details.setVisible(has_profile)
+        self.utility_group.setVisible(has_profile)
+        self.fallback_group.setVisible(has_profile)
+        self.profile_rename_btn.setEnabled(has_profile)
+        self.profile_delete_btn.setEnabled(has_profile)
+
     def _show_profile(self, label: str) -> None:
         """Populate the connection widgets from a profile."""
-        prof = self._profiles[label]
+        prof = self._profiles.get(label)
         self._current_profile_label = label
+        if prof is None:
+            self.model_edit.clear()
+            self.api_key_edit.clear()
+            self.base_url_edit.clear()
+            self.profileShown.emit(None)
+            return
         names = get_provider_names()
         self._drop_unknown_item()
         if prof.name in names:

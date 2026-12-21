@@ -2002,7 +2002,8 @@ class ChatDockWidget(QDockWidget):
         combo.blockSignals(True)
         combo.clear()
         combo.addItem("Codex · Subscription", "codex")
-        combo.addItem("Codex · API Key", "codex_api")
+        if cfg.codex_api_key:
+            combo.addItem("Codex · API Key", "codex_api")
         for label, profile in cfg.profiles.items():
             title = label if label == profile.name else f"{label} ({profile.name})"
             combo.addItem(f"API · {title}", "provider:" + label)

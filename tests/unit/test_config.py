@@ -291,7 +291,7 @@ class TestSaveLoad:
         c = load_config()
         assert c.mode == "plan"
         assert c.chat_backend == "codex"
-        assert c.provider.name == "openai"
+        assert c.profiles == {}
 
     def test_new_install_compacts_above_64k(self, tmp_config_dir):
         """Tool schemas + system prompt alone are ~16.5k tokens, so the old
@@ -501,7 +501,7 @@ class TestParamStoreMigration:
         self._run(monkeypatch, self._group(
             ints={"ProviderIndex": 99, "ModeIndex": 99, "ThinkingIndex": 99}))
         cfg = config_mod.load_config()
-        assert cfg.provider.name == "openai"
+        assert cfg.profiles == {}
         assert cfg.mode == config_mod.AppConfig().mode
         assert cfg.thinking == config_mod.AppConfig().thinking
 

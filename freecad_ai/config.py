@@ -780,14 +780,11 @@ class AppConfig:
         self._ensure_profile()
 
     def _ensure_profile(self) -> None:
-        """Guarantee at least one profile and a valid active label.
-
-        A config must never leave the dialog unusable, so an empty or
-        dangling ``active_profile`` resolves rather than raising. Cheap
-        and idempotent, so the ``provider`` property can call it on every
-        access and never hand back a KeyError.
-        """
+        """Resolve the active API label. Codex can run without API profiles."""
         if not self.profiles:
+            if self.uses_codex:
+                self.active_profile = ""
+                return
             default = ProviderConfig()
             self.profiles = {default.name: default}
             self.active_profile = default.name
@@ -827,15 +824,13 @@ class AppConfig:
 
     @property
     def provider(self) -> ProviderConfig:
-        """The active profile.
+        """The active API profile, or blank connection fields for Codex.
 
-        Every ``cfg.provider.*`` read and write in the codebase means "the
-        active chat connection", so they all keep working through here.
-        Reads AND writes: the one-time parameter-store migration (#99)
-        assigns to ``cfg.provider.model`` etc., and those land in the
-        stored profile.
+        When present, the returned profile is the stored instance.
         """
         self._ensure_profile()
+        if not self.profiles:
+            return ProviderConfig(name="custom", base_url="", model="")
         return self.profiles[self.active_profile]
 
     @property
@@ -865,14 +860,15 @@ class AppConfig:
                 "stored as JSON. The rest of the configuration is saved "
                 "normally. Please report this with the field name above.",
                 where, why)
-        data["provider"] = {
-            "name": self.provider.name,
-            "api_key": self.provider.api_key,
-            "base_url": self.provider.base_url,
-            "model": self.provider.model,
-        }
-        for name in ProviderConfig.CAPABILITY_FIELDS:
-            data[name] = getattr(self.provider, name)
+        if self.profiles:
+            data["provider"] = {
+                "name": self.provider.name,
+                "api_key": self.provider.api_key,
+                "base_url": self.provider.base_url,
+                "model": self.provider.model,
+            }
+            for name in ProviderConfig.CAPABILITY_FIELDS:
+                data[name] = getattr(self.provider, name)
         return data
 
     @classmethod
@@ -907,7 +903,9 @@ class AppConfig:
         filtered = {k: v for k, v in data.items() if k in known}
         cfg = cls(profiles=profiles, **filtered)
 
-        if not raw_profiles:
+        if not raw_profiles and (not cfg.uses_codex or
+                                 (raw_profiles is None and
+                                  (legacy_provider or data.get("rerank_llm_model")))):
             cls._migrate_flat_provider(cfg, legacy_provider or {}, data)
         cls._adopt_legacy_capabilities(cfg, data)
         cfg.fallback_profiles = _clean_fallback_profiles(
@@ -926,6 +924,8 @@ class AppConfig:
         overwritten, so this is idempotent across loads.
         """
         cfg._ensure_profile()
+        if not cfg.profiles:
+            return
         profile = cfg.profiles[cfg.active_profile]
         for name in ProviderConfig.CAPABILITY_FIELDS:
             if getattr(profile, name) is None and data.get(name) is not None:
@@ -1013,17 +1013,21 @@ def load_config() -> AppConfig:
     # reads those params is built. rerank_params itself is legacy.)
     if config_loaded_ok:
         _migrate_param_store(cfg)
-        # The original addon seeded an empty Anthropic profile. Use an
-        # OpenAI preset for Codex installations with that untouched profile.
+        # Remove untouched API presets from earlier Codex installations.
+        # Configured profiles and explicit utility/fallback routes survive.
         changed = False
         profile = ProviderConfig()
         profile.apply_preset("openai")
         if (cfg.uses_codex
-                and cfg.profiles in ({"anthropic": ProviderConfig()}, {"anthropic": profile})
-                and not cfg.provider_keys.get("anthropic")
+                and cfg.profiles in ({"anthropic": ProviderConfig()},
+                                     {"anthropic": profile}, {"openai": profile})
+                and not any(cfg.provider_keys.values())
                 and not cfg.utility_profiles and not cfg.fallback_profiles):
-            cfg.profiles = {"openai": profile}
-            cfg.active_profile = "openai"
+            cfg.profiles = {}
+            cfg.active_profile = ""
+            changed = True
+        if cfg.chat_backend == "codex_api" and not cfg.codex_api_key:
+            cfg.chat_backend = "codex"
             changed = True
         # Seed the agent recipes (#139) in memory, and persist them only
         # into a config.json that already exists, so the user finds the key
@@ -1143,6 +1147,9 @@ def _migrate_param_store(cfg: AppConfig) -> None:
     if not keys:
         return
 
+    if not cfg.profiles and keys.intersection({"ProviderIndex", "Model", "BaseUrl", "ApiKey"}):
+        cfg.profiles = {"anthropic": ProviderConfig()}
+        cfg.active_profile = "anthropic"
     if "ProviderIndex" in keys:
         idx = group.GetInt("ProviderIndex", 0)
         if 0 <= idx < len(_LEGACY_PARAM_PROVIDERS):

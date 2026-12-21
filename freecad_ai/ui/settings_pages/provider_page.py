@@ -237,6 +237,7 @@ class ProviderPage(SettingsPage):
 
         # Model Parameters group — freeform key-value table
         model_params_group = QGroupBox(translate("SettingsDialog", "Model Parameters"))
+        self._model_params_group = model_params_group
         model_params_layout = QVBoxLayout()
 
         # Freeform request parameters, saved per profile since #99. A
@@ -323,6 +324,8 @@ class ProviderPage(SettingsPage):
             return
         if self.codex_api_page is not None:
             self.codex_api_page.apply_to(cfg)
+            if cfg.chat_backend == "codex_api" and not cfg.codex_api_key:
+                cfg.chat_backend = "codex"
         if not self.section.is_dirty():
             return
         self.section.apply_to(cfg)
@@ -339,6 +342,14 @@ class ProviderPage(SettingsPage):
 
     def _on_profile_shown(self, prof):
         """The section showed a profile: load its params into the table."""
+        self._model_params_group.setVisible(prof is not None)
+        self.test_btn.setVisible(prof is not None)
+        self.test_status.setVisible(prof is not None)
+        if prof is None:
+            self._last_model_name = ""
+            self._loaded_params = {}
+            self.model_params_table.setRowCount(0)
+            return
         self._load_model_params_table(prof.model, self._cfg, prof)
 
     def _on_about_to_commit(self, prof):

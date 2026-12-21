@@ -1460,6 +1460,8 @@ def create_client(cfg=None, utility: str | None = None, *,
     from ..config import context_window_for, get_config
     if cfg is None:
         cfg = get_config()
+    if not cfg.profiles and cfg.uses_codex:
+        raise RuntimeError("Configure an API provider in Settings → API Providers.")
     chosen = (cfg.profiles[profile] if profile in cfg.profiles
               else resolve_profile(cfg, utility))
 
