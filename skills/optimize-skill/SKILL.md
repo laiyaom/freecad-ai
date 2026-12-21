@@ -22,3 +22,7 @@ Type `/optimize-skill` to open the configuration dialog, or
 3. The LLM analyzes failures and modifies the SKILL.md
 4. Repeat until the score converges or iterations are exhausted
 5. The best version is saved; the original is always backed up
+
+## Verification
+
+Requires an API evaluation model. Each trial uses a dedicated temporary document. For static Python geometry supply isolated_label and result_shape. Compare elapsed seconds, errors and tool counts for the same model and inputs. Reject speed gains that break dimensional checks. Cancellation or an isolated failure must never trigger live replay.

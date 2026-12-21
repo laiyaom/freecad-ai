@@ -76,3 +76,16 @@ def test_builtin_skill_is_a_valid_agent_skill(name):
     skill = reg.get_skill(name)
     for link in _relative_links(body):
         assert reg._resolve_key(skill, link) is not None, f"{name}: {link}"
+
+
+def test_modeling_guides_load_on_demand(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills_mod, "SKILLS_DIR", str(tmp_path))
+    registry = SkillsRegistry(extra_dirs=[])
+    index = registry.get_descriptions()
+    assert len(index) < 1600
+    for name in ("complex-modeling", "surface-modeling", "isolated-modeling",
+                 "geometry-validation", "model-repair"):
+        assert registry.match_command("/" + name + " target") == (name, "target")
+        assert "/" + name in index
+        guide = registry.execute_skill(name)["inject_prompt"]
+        assert guide and guide not in index

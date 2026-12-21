@@ -21,7 +21,7 @@ Create an involute spur gear using FreeCAD's Part module.
 
 ## Construction
 
-Use `execute_code` with the complete gear generation code below.
+For a static gear in Act mode call `execute_code` with a nonempty `isolated_label` such as "Gear M2 Z20". Require isolation support. Never run this script live or as a macro. For editable gears preserve the feature tree and use an appropriate parametric gear tool if available.
 Replace the parameter values at the top with the user's requested values.
 
 ```python
@@ -35,6 +35,10 @@ teeth = 20
 pressure_angle_deg = 20
 face_width = 10.0
 bore_dia = 5.0
+
+if not (isinstance(teeth, int) and teeth >= 3 and module > 0 and face_width > 0
+        and 0 < pressure_angle_deg < 90 and 0 <= bore_dia < module * (teeth - 2.5)):
+    raise ValueError("Check tooth count, module, pressure angle, width and bore")
 
 # === DERIVED ===
 pitch_r = module * teeth / 2.0
@@ -127,19 +131,10 @@ if bore_dia > 0:
     bore = Part.makeCylinder(bore_dia / 2, face_width + 2, App.Vector(0, 0, -1))
     gear = gear.cut(bore)
 
-# Add to document
-gear_obj = App.ActiveDocument.addObject("Part::Feature", "Gear_M{}_Z{}".format(module, teeth))
-gear_obj.Label = "Gear M{} Z{}".format(module, teeth)
-gear_obj.Shape = gear
-App.ActiveDocument.recompute()
-
-print("Gear created: pitch dia={:.1f}mm, tip dia={:.1f}mm, root dia={:.1f}mm".format(
-    pitch_r * 2, tip_r * 2, root_r * 2))
+result_shape = gear
 ```
 
-## Important
-- Copy the COMPLETE code block above into `execute_code`, only changing the parameter values at the top
-- Do NOT try to use PartDesign Body/Sketch for the gear — use Part::Feature directly
-- Do NOT use `App.Gui` — it may not be available in the sandbox
-- Label the gear clearly with its parameters: "Gear M2 Z24"
-- The gear is centered at the origin
+## Verification
+- Require an integer tooth count of at least three, positive module and face width, pressure angle between 0 and 90 degrees exclusive, and 0 <= bore_dia < 2 * root_r.
+- Check the imported solid, bore and face width. Pitch diameter is a reference dimension. Flag possible undercut for small tooth counts. Do not claim manufacturing accuracy from the sampled profile.
+- On failure, inspect the tooth profile and simplify only in isolation.

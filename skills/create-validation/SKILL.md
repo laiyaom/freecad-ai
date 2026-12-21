@@ -33,16 +33,14 @@ Where `skill-name` is the name of an existing skill (e.g., `enclosure`, `gear`).
 
 ## What to do
 
-1. Read the specified skill's SKILL.md using `execute_code`:
+1. Resolve the exact registered skill and read its content without running the handler. Use the active profile rather than a hardcoded directory.
    ```python
-   import os
-   skills_dirs = [
-       os.path.expanduser("~/.config/FreeCAD/FreeCADAI/skills"),
-   ]
-   # Also check built-in skills
-   builtin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills") if '__file__' in dir() else ""
+   from freecad_ai.extensions.skills import SkillsRegistry
+   skill = SkillsRegistry().get_skill("<name>")
+   if skill is None:
+       raise ValueError("Unknown skill")
+   print(skill.content)
    ```
-   Or use `get_document_state` context to find the skill path.
 
 2. Analyze the SKILL.md to extract:
    - **Parameters**: from the "Parameters to extract" section. Note types and defaults.
@@ -74,7 +72,7 @@ Where `skill-name` is the name of an existing skill (e.g., `enclosure`, `gear`).
 - (variant-specific checks)
 ```
 
-4. Write the file to the skill directory as VALIDATION.md.
+4. Write VALIDATION.md alongside the active user SKILL.md under freecad_ai.config.SKILLS_DIR. For built-in or external skills first preserve the complete skill folder in a user copy. Never overwrite existing validation without approval.
 
 5. **IMPORTANT**: After writing, display this message to the user:
 

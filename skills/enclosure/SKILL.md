@@ -85,12 +85,7 @@ The snap tabs tool copies the lid's shape (including its position), so the lid M
 - `create_snap_tabs` body_name="EnclosureLid", length=L, width=W, wall_thickness=T, clearance=1.0, lip_height=3
 
 ### 10. Hide sketches
-Use `execute_code` to hide all sketches at once:
-```python
-for obj in App.ActiveDocument.Objects:
-    if obj.TypeId == "Sketcher::SketchObject":
-        obj.Visibility = False
-```
+Verify the new feature and its dimensions. Hide only sketches created by this operation, using their returned internal names. Leave pre-existing visibility untouched. If ownership is unclear, skip cleanup.
 
 ## Critical rules
 - ALWAYS pass explicit `length` to pad_sketch — never rely on the 10mm default

@@ -53,9 +53,4 @@ Create standard fastener holes: clearance, counterbore, or countersink.
 5. For countersink: use a cone (Part.makeCone) to create the 90-degree chamfer
 
 ## Cleanup
-After construction, hide all sketches for a clean viewport:
-```python
-for obj in App.ActiveDocument.Objects:
-    if obj.TypeId == "Sketcher::SketchObject":
-        obj.Visibility = False
-```
+Verify the new feature and its dimensions. Hide only sketches created by this operation, using their returned internal names. Leave pre-existing visibility untouched. If ownership is unclear, skip cleanup.

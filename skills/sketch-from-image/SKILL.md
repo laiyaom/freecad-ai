@@ -124,3 +124,7 @@ Do NOT manually add DistanceX/DistanceY/Radius constraints.
   supported in a future version via the `dimensions` array).
 - Hidden lines, section lines, and construction lines are treated as regular
   geometry. If the image uses drafting conventions, warn the user.
+
+## Verification
+
+Check the reference scale against an independent known length when available. Report measured deviation in mm and mark perspective distortion or missing calibration. Verify endpoints, closed profiles, duplicate segments and solver status before extrusion. Report remaining degrees of freedom. Never clear an existing user sketch without permission.

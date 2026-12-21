@@ -81,6 +81,9 @@ You are improving a FreeCAD AI SKILL.md file based on test results.
 
 {strategy_instruction}
 
+Preserve isolation and geometry checks. Compare elapsed_s for equivalent successful
+runs only. Never replace isolated_label with live code to improve timings.
+
 ## FreeCAD Naming Rules
 - Sketches are named "Sketch", "Sketch001", "Sketch002" etc. (NOT "Sketch0", "Sketch1")
 - Bodies may be renamed by FreeCAD (e.g., "Body" instead of "EnclosureBase")
@@ -143,7 +146,7 @@ def _evaluate_once(skill_name, skill_content, parsed_cases, runs_per_test,
     for r in results:
         lines.append(f"Test case: {r.test_case}")
         lines.append(f"  completed={r.completed}, tool_calls={r.tool_calls}, "
-                     f"errors={r.errors}")
+                     f"errors={r.errors}, elapsed_s={r.elapsed_s:.2f}")
         if r.error_messages:
             for msg in r.error_messages[:10]:
                 lines.append(f"  ERROR: {msg}")
@@ -321,7 +324,7 @@ def _handle_optimize_iteration(
 
     except Exception as e:
         logger.error("Optimization loop error: %s", e, exc_info=True)
-        all_output_lines.append(f"\nOptimization stopped due to error: {e}")
+        return ToolResult(False, "\n".join(all_output_lines), error=f"Optimization stopped: {e}")
 
     # Write final best version to SKILL.md
     _active_state.restore_best()
@@ -340,42 +343,82 @@ def _handle_optimize_iteration(
 
 # ── Internal eval tools (document management, not exposed to LLM) ─────
 
-def _handle_eval_create_doc(name: str) -> ToolResult:
-    """Create a fresh FreeCAD document for evaluation."""
-    import FreeCAD as App
-    doc = App.newDocument(name)
-    App.setActiveDocument(name)
-    return ToolResult(success=True, output=f"Created document: {doc.Name}")
+def create_eval_registry():
+    """Own one scratch document at a time. All handlers run on the GUI thread."""
+    from dataclasses import replace
+    from .registry import ToolRegistry
+    from .freecad_tools import ALL_TOOLS, clear_reported_skill_params
 
+    registry = ToolRegistry()
+    doc = previous = None
 
-def _handle_eval_close_doc(name: str) -> ToolResult:
-    """Close an evaluation document."""
-    import FreeCAD as App
-    docs = App.listDocuments()
-    if name in [d.Name for d in docs.values()]:
+    def create(name):
+        nonlocal doc, previous
+        import FreeCAD as App
+        if doc is not None or name in App.listDocuments():
+            return ToolResult(False, "", error="Evaluation document already exists")
+        previous = App.ActiveDocument
+        doc = App.newDocument(name)
+        if doc is None or doc.Name != name or App.ActiveDocument is not doc:
+            if doc is not None:
+                close(doc.Name)
+            return ToolResult(False, "", error="Cannot activate evaluation document")
+        clear_reported_skill_params()
+        return ToolResult(True, name)
+
+    def close(name):
+        nonlocal doc, previous
+        import FreeCAD as App
+        if doc is None or App.listDocuments().get(name) is not doc:
+            return ToolResult(False, "", error="Evaluation document ownership changed")
+        restore = App.ActiveDocument is doc
         App.closeDocument(name)
-        return ToolResult(success=True, output=f"Closed document: {name}")
-    return ToolResult(success=True, output=f"Document {name} not found (already closed)")
+        doc = None
+        if restore and previous is not None and previous in App.listDocuments().values():
+            App.setActiveDocument(previous.Name)
+        previous = None
+        return ToolResult(True, name)
 
+    def validate(params, content):
+        from ..extensions.skill_validator import validate_skill, compute_pass_rate
+        from .freecad_tools import get_reported_skill_params
+        checks = validate_skill(doc, params or get_reported_skill_params() or {}, content)
+        return ToolResult(True, "", data={
+            "checks": [{"target": c.target, "check": c.check, "passed": c.passed,
+                        "message": c.message} for c in checks],
+            "pass_rate": compute_pass_rate(checks),
+        })
 
-def get_eval_tools() -> list[ToolDefinition]:
-    """Return internal tools for evaluation document management."""
-    return [
-        ToolDefinition(
-            name="_eval_create_doc",
-            description="(internal) Create evaluation document",
-            parameters=[ToolParam("name", "string", "Document name")],
-            handler=_handle_eval_create_doc,
-            category="_internal",
-        ),
-        ToolDefinition(
-            name="_eval_close_doc",
-            description="(internal) Close evaluation document",
-            parameters=[ToolParam("name", "string", "Document name")],
-            handler=_handle_eval_close_doc,
-            category="_internal",
-        ),
-    ]
+    def guarded(handler, isolated=False):
+        def run(**kwargs):
+            from ..core.active_document import get_synced_active_document
+            if doc is None or get_synced_active_document() is not doc:
+                return ToolResult(False, "", error="Evaluation document is no longer active")
+            if isolated and not kwargs.get("isolated_label"):
+                return ToolResult(False, "", error="Evaluation requires isolated_label")
+            return handler(**kwargs)
+        return run
+
+    for name, handler in [("_eval_create_doc", create), ("_eval_close_doc", close),
+                          ("_eval_validate", guarded(validate))]:
+        registry.register(ToolDefinition(name, "Internal evaluation operation", [], handler,
+                                         category="_internal"))
+
+    allowed = set("""
+        create_primitive create_body create_sketch create_datum_plane create_datum_line
+        edit_sketch pad_sketch pocket_sketch create_hole revolve_sketch loft_sketches
+        sweep_sketch boolean_operation transform_object duplicate_object delete_object
+        fillet_edges chamfer_edges create_inner_ridge create_snap_tabs create_enclosure_lid
+        create_wedge scale_object section_object linear_pattern polar_pattern shell_object
+        mirror_feature multi_transform measure describe_model list_faces list_edges
+        get_document_state create_variable_set create_spreadsheet set_expression
+        modify_property execute_code undo redo undo_history report_skill_params
+    """.split())
+    for tool in ALL_TOOLS:
+        if tool.name in allowed:
+            handler = guarded(tool.handler, isolated=tool.name == "execute_code")
+            registry.register(replace(tool, handler=handler, main_thread=True))
+    return registry
 
 
 # ── Tool definition factory ─────────────────────────────────────────────

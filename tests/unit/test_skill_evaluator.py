@@ -292,3 +292,84 @@ class TestSkillEvaluator:
             "# Test", "test", mock_client, [], "system")
         assert result.completed is False
         assert result.tool_calls == 2
+
+
+def test_efficiency_accounts_for_elapsed_time():
+    cfg = {"metrics": ["efficiency"], "timeout": 100, "budget": 10}
+    fast = EvalResult("plate", completed=True, tool_calls=3, elapsed_s=1)
+    slow = EvalResult("plate", completed=True, tool_calls=3, elapsed_s=80)
+    assert _score_single(fast, cfg)[0] > _score_single(slow, cfg)[0]
+
+
+def test_evaluation_document_ownership(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from freecad_ai.tools.optimize_tools import create_eval_registry
+    from freecad_ai.core import active_document
+
+    original = SimpleNamespace(Name="Existing")
+    docs = {"Existing": original}
+    app = SimpleNamespace(ActiveDocument=original, listDocuments=lambda: docs,
+                          closeDocument=docs.pop)
+
+    def new(name):
+        app.ActiveDocument = docs[name] = SimpleNamespace(Name=name)
+        return app.ActiveDocument
+
+    app.newDocument = new
+    monkeypatch.setitem(sys.modules, "FreeCAD", app)
+    monkeypatch.setattr(active_document, "get_synced_active_document", lambda: app.ActiveDocument)
+    registry = create_eval_registry()
+    call = registry.execute
+    assert not call("_eval_create_doc", {"name": "Existing"}).success
+    assert call("_eval_create_doc", {"name": "Test"}).success
+    assert "isolated_label" in call("execute_code", {"code": "pass"}).error
+    assert registry.get("switch_document") is None
+    assert registry.get("run_macro") is None
+    assert not call("_eval_close_doc", {"name": "Existing"}).success
+    app.ActiveDocument = original
+    assert "no longer active" in call("create_body", {}).error
+    assert call("_eval_close_doc", {"name": "Test"}).success
+    assert docs == {"Existing": original}
+
+
+def test_eval_isolates_private_tools_in_both_provider_formats(tmp_config_dir, monkeypatch):
+    from unittest.mock import Mock
+    from freecad_ai.extensions.skill_evaluator import SkillEvaluator
+    from freecad_ai.tools.registry import ToolResult
+    from freecad_ai.llm import client
+
+    for style in ("openai", "anthropic"):
+        model = Mock(api_style=style, model="test")
+        model.send_with_tools.return_value = Mock(tool_calls=[], text="Done")
+        monkeypatch.setattr(client, "create_client", lambda *args: model)
+        executor = Mock()
+        executor.execute.return_value = ToolResult(True, "")
+        evaluator = SkillEvaluator({}, executor)
+        result, = evaluator.evaluate("sample", "Check dimensions", [{"args": "plate"}], 1)
+        schema = model.send_with_tools.call_args.kwargs["tools"]
+        names = {t.get("function", t)["name"] for t in schema}
+        assert "measure" in names and "execute_code" in names
+        assert not any(n.startswith("_eval_") for n in names)
+        assert not names.intersection({"run_macro", "switch_document", "save_document"})
+        create, close = executor.execute.call_args_list
+        assert create.args[0] == "_eval_create_doc" and close.args[0] == "_eval_close_doc"
+        assert create.args[1] == close.args[1]
+        assert result.elapsed_s > 0
+
+
+def test_failed_eval_document_creation_stops_before_model_call(tmp_config_dir, monkeypatch):
+    import pytest
+    from unittest.mock import Mock
+    from freecad_ai.extensions.skill_evaluator import SkillEvaluator
+    from freecad_ai.tools.registry import ToolResult
+    from freecad_ai.llm import client
+
+    model = Mock(api_style="openai")
+    monkeypatch.setattr(client, "create_client", lambda *args: model)
+    executor = Mock()
+    executor.execute.return_value = ToolResult(False, "", error="Cannot create")
+    with pytest.raises(RuntimeError, match="Cannot create"):
+        SkillEvaluator({}, executor).evaluate("sample", "Build plate", [{"args": ""}], 1)
+    model.send_with_tools.assert_not_called()
+    assert executor.execute.call_count == 1

@@ -55,7 +55,7 @@ If the current document has relevant objects, inspect them with `get_document_st
 ### Step 3: Choose a name
 
 Pick a short, hyphenated name based on what the skill does. Confirm with the user.
-The skill will live at: `~/.config/FreeCAD/FreeCADAI/skills/<name>/`
+Store the skill in its own folder under `freecad_ai.config.SKILLS_DIR`.
 The user invokes it with `/<name>`.
 
 ### Step 4: Write the SKILL.md
@@ -91,7 +91,7 @@ the model loads them with `use_skill(name=..., resource="references/thread-table
 
 Skills use a layered loading system:
 
-1. **Name + first line** — always visible in the skills list (~10 words)
+1. **Command and short description** — shown in the Act mode skill index
 2. **SKILL.md body** — loaded when the skill is invoked (<200 lines ideal)
 3. **References** — loaded on demand when the skill tells the LLM to read them
 
@@ -164,7 +164,10 @@ Use the `execute_code` tool to create the skill directory and write the files:
 
 ```python
 import os
-skill_dir = os.path.expanduser("~/.config/FreeCAD/FreeCADAI/skills/<name>")
+from freecad_ai.config import SKILLS_DIR
+from freecad_ai.extensions.skills import SkillsRegistry
+name = "<name>"
+skill_dir = os.path.join(SKILLS_DIR, name)
 os.makedirs(skill_dir, exist_ok=True)
 
 with open(os.path.join(skill_dir, "SKILL.md"), "w") as f:
@@ -175,7 +178,7 @@ with open(os.path.join(skill_dir, "handler.py"), "w") as f:
     f.write(handler_content)
 ```
 
-Tell the user the skill is ready and they can invoke it with `/<name>`.
+For complex static solids require isolated_label and result_shape. Preserve editable features and never change unrelated objects. Verify discovery with SkillsRegistry().get_skill(name) before reporting success. Tell the user the skill is ready and they can invoke it with `/<name>`.
 
 ---
 

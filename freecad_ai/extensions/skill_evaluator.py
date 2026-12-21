@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -24,6 +25,7 @@ class EvalResult:
     visual_assessment: str = ""
     run_scores: list[float] = field(default_factory=list)
     llm_error: bool = False  # True if run failed due to network/timeout (not skill quality)
+    elapsed_s: float = 0.0
 
 
 class OptimizationState:
@@ -173,6 +175,11 @@ def _score_single(result: EvalResult, config: dict) -> tuple[float, float]:
 
     if "efficiency" in metrics:
         scores["efficiency"] = 1.0 - min(result.tool_calls / budget, 1.0)
+        if result.elapsed_s > 0 and result.completed:
+            timeout = max(1, config.get("timeout", 300))
+            scores["efficiency"] *= max(0.0, 1.0 - result.elapsed_s / timeout)
+        elif result.elapsed_s > 0:
+            scores["efficiency"] = 0.0
         active_weights["efficiency"] = weights.get("efficiency", 0.10)
 
     if "correctness" in metrics and result.measurements.get("pass_rate") is not None:
@@ -220,24 +227,22 @@ class SkillEvaluator:
         from ..config import get_config
 
         cfg = get_config()
-        system = build_system_prompt(mode="act", tools_enabled=True)
+        system = build_system_prompt(mode="act", tools_enabled=True, include_document_context=False)
         client = create_client(cfg, "skill_eval")
         api_style = client.api_style
 
-        from ..tools.setup import create_default_registry
-        from ..tools.optimize_tools import get_eval_tools
-        registry = create_default_registry(
-            include_mcp=False, extra_tools=get_eval_tools())
-        if self._tool_executor:
-            logger.info("Tool executor: %s", type(self._tool_executor).__name__)
-            self._tool_executor.set_registry(registry)
-        # Build schema excluding internal eval tools (not for the LLM)
-        all_schema = registry.to_openai_schema() if api_style != "anthropic" \
-            else registry.to_anthropic_schema()
-        tools_schema = [
-            t for t in all_schema
-            if not t.get("function", {}).get("name", "").startswith("_eval_")
-        ]
+        from ..tools.optimize_tools import create_eval_registry
+        if not self._tool_executor:
+            raise RuntimeError("Skill evaluation requires a main-thread executor")
+        registry = create_eval_registry()
+        self._tool_executor.set_registry(registry)
+        public = {name for name, _ in registry.list_name_description_pairs()
+                  if not name.startswith("_eval_")}
+        tools_schema = (registry.to_anthropic_schema(public) if api_style == "anthropic"
+                        else registry.to_openai_schema(public))
+        system += ("\nA fresh evaluation document is already active. Use structured tools. "
+                   "Python is available only for standalone solids with isolated_label "
+                   "and result_shape. Never switch documents or retry failed code live.")
 
         max_retries = self._config.get("max_retries", 2)
 
@@ -260,9 +265,10 @@ class SkillEvaluator:
                     time.sleep(retry_delay)
                 else:
                     logger.info("  Run %d/%d", attempt, runs_per_test)
-                doc_name = f"OptEval_{tc_idx}_{attempt}"
+                doc_name = "OptEval_" + uuid.uuid4().hex[:16]
                 self._create_document(doc_name)
                 try:
+                    started = time.monotonic()
                     result = self._run_skill_headless(
                         skill_content=skill_content,
                         test_args=args,
@@ -271,42 +277,19 @@ class SkillEvaluator:
                         system_prompt=system,
                         api_style=api_style,
                     )
+                    result.elapsed_s = time.monotonic() - started
                     result.test_case = args
                     # Run geometry validation if content provided
                     if (validation_content and not result.llm_error
                             and result.completed):
-                        tc_params = tc.get("params", {})
-                        # Fallback: check report_skill_params
-                        if not tc_params:
-                            from ..tools.freecad_tools import (
-                                get_reported_skill_params,
-                                clear_reported_skill_params,
-                            )
-                            tc_params = get_reported_skill_params() or {}
-                            clear_reported_skill_params()
-                        try:
-                            import FreeCAD as App
-                            eval_doc = App.getDocument(doc_name)
-                            if eval_doc:
-                                from .skill_validator import (
-                                    validate_skill, compute_pass_rate,
-                                )
-                                check_results = validate_skill(
-                                    eval_doc, tc_params,
-                                    validation_content)
-                                result.measurements["checks"] = [
-                                    {"target": c.target, "check": c.check,
-                                     "passed": c.passed,
-                                     "message": c.message}
-                                    for c in check_results
-                                ]
-                                result.measurements["pass_rate"] = (
-                                    compute_pass_rate(check_results))
-                        except ImportError:
-                            # FreeCAD not available in unit tests
-                            pass
-                        except Exception as e:
-                            logger.error("Validation failed: %s", e)
+                        validation = self._tool_executor.execute("_eval_validate", {
+                            "params": tc.get("params", {}), "content": validation_content})
+                        if validation.success:
+                            result.measurements.update(validation.data)
+                        else:
+                            result.completed = False
+                            result.measurements["pass_rate"] = 0.0
+                            result.error_messages.append(validation.error)
                     if result.llm_error:
                         logger.warning("  Run failed due to LLM/network error, "
                                        "will retry (%d retries left)",
@@ -338,7 +321,7 @@ class SkillEvaluator:
         if result.success:
             logger.info("Created eval document: %s", name)
         else:
-            logger.error("Failed to create document '%s': %s", name, result.error)
+            raise RuntimeError(f"Cannot create evaluation document: {result.error}")
 
     def _close_document(self, name: str):
         """Close a FreeCAD document via internal tool (main thread)."""
@@ -349,7 +332,7 @@ class SkillEvaluator:
         if result.success:
             logger.info("Closed eval document: %s", name)
         else:
-            logger.error("Failed to close document '%s': %s", name, result.error)
+            raise RuntimeError(f"Cannot close evaluation document: {result.error}")
 
     def _run_skill_headless(self, skill_content: str, test_args: str,
                             client, tools_schema, system_prompt: str,
@@ -363,7 +346,7 @@ class SkillEvaluator:
 
         budget = self._config.get("budget", 30)
         timeout = self._config.get("timeout", 300)
-        start_time = time.time()
+        start_time = time.monotonic()
 
         tool_calls = 0
         errors = 0
@@ -373,7 +356,7 @@ class SkillEvaluator:
             if self._cancelled:
                 logger.info("Evaluation cancelled")
                 break
-            elapsed = time.time() - start_time
+            elapsed = time.monotonic() - start_time
             if elapsed > timeout:
                 logger.info("Evaluation timed out after %.0fs", elapsed)
                 break
@@ -429,12 +412,18 @@ class SkillEvaluator:
                     break
                 tool_calls += 1
                 logger.info("  Tool call #%d: %s", tool_calls, tc.name)
-                if self._tool_executor:
+                if (tc.name.startswith("_eval_") or
+                        (tc.name == "execute_code" and not tc.arguments.get("isolated_label"))):
+                    from ..tools.registry import ToolResult
+                    result = ToolResult(False, "", error="Evaluation requires isolated modeling")
+                elif self._tool_executor:
                     result = self._tool_executor.execute(tc.name, tc.arguments)
                 else:
                     from ..tools.registry import ToolResult as TR
                     result = TR(success=True, output="(no executor)")
 
+                if not result.success and "cancelled by user" in result.error.lower():
+                    raise RuntimeError("Skill evaluation cancelled by user")
                 if not result.success:
                     errors += 1
                     error_messages.append(f"{tc.name}: {result.error}")
@@ -471,6 +460,7 @@ class SkillEvaluator:
                 sum(r.visual_score for r in run_results if r.visual_score is not None) / n
                 if any(r.visual_score is not None for r in run_results) else None
             ),
+            elapsed_s=sum(r.elapsed_s for r in run_results) / n,
             run_scores=per_run_scores,
         )
 

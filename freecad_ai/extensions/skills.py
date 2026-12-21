@@ -66,7 +66,7 @@ class SkillsRegistry:
         """Scan skills directories and load skill definitions.
 
         Order: built-in, extra_skill_dirs (list order), user dir
-        (~/.config/FreeCAD/FreeCADAI/skills/). A later folder's skill wins
+        (SKILLS_DIR). A later folder's skill wins
         on a name clash, so the user dir always has the last word.
         """
         for skills_dir in (BUILTIN_SKILLS_DIR, *self._extra_dirs, SKILLS_DIR):
@@ -139,12 +139,14 @@ class SkillsRegistry:
         if not self._skills:
             return ""
         parts = ["## Available Skills"]
-        for skill in self._skills.values():
-            parts.append(f"\n### {skill.name}")
-            if skill.description:
-                parts.append(_shorten(skill.description, PROMPT_DESCRIPTION_MAX))
-            if skill.trigger:
-                parts.append(f"Invoke with: `{skill.trigger}`")
+        # Bound discovery overhead as the library grows. Full instructions
+        # are available only on demand. Keep command names even for large sets.
+        limit = min(PROMPT_DESCRIPTION_MAX, max(0, 1500 // len(self._skills) - 20))
+        for skill in sorted(self._skills.values(), key=lambda item: item.name):
+            label = skill.trigger or skill.name
+            if skill.description and limit > 0:
+                label += " " + _shorten(skill.description, limit)
+            parts.append(label)
         return "\n".join(parts)
 
     def match_command(self, user_input: str) -> tuple | None:

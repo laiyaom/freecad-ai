@@ -235,13 +235,24 @@ Full setup, including Flatpak paths, `MCP_HOST`/`MCP_PORT`, and why the STDIO mo
 
 Skills are reusable instruction sets stored in `<FreeCADAI dir>/skills/`. Invoke them by typing `/command` in the chat.
 
+The prompt lists short descriptions. A slash command supplies the full guide to the current turn. Local history stores the command and attachments. A successful `use_skill` tool call stores a short receipt. Providers may retain their own context.
+
 **Built-in skills:**
 
 | Command | Description |
 |---------|-------------|
 | `/enclosure` | Parametric electronics enclosure with base, lid, screw posts |
 | `/thread-insert` | Heat-set thread insert holes (M2–M5) with correct dimensions |
-| `/gear` | Involute spur gear from module and tooth count |
+| `/gear` | Isolated static involute gear from module and tooth count |
+| `/complex-modeling` | Stage multi-component models and check interfaces |
+| `/surface-modeling` | Plan lofts, sweeps, shell profiles and continuity checks |
+| `/isolated-modeling` | Build one static solid in a console child with BREP verification |
+| `/geometry-validation` | Check dimensions, tolerances, volume and gaps |
+| `/model-repair` | Diagnose failed steps and retain verified geometry |
+| `/partdesign-modeling` | Build editable, constrained feature trees |
+| `/sketch-from-image` | Trace a calibrated image and verify dimensions |
+| `/create-validation` | Draft checks for a registered skill |
+| `/optimize-skill` | Evaluate skills in temporary documents using a separate API model |
 | `/fastener-hole` | Clearance, counterbore, or countersink holes (ISO dimensions) |
 | `/lattice` | Grid, honeycomb, or diagonal infill patterns |
 | `/skill-creator` | Create new skills interactively from the chat |

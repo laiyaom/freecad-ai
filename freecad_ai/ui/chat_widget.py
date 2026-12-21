@@ -187,6 +187,31 @@ def _run_reranker(cfg, pairs, user_text):
     )
 
 
+_ISOLATED_SKILLS = {"gear", "isolated-modeling", "lattice"}
+_ISOLATION_ERROR = ("Use execute_code with a nonempty isolated_label and assign "
+                    "result_shape. Live replay is disabled for this turn.")
+
+
+def _requires_isolation(worker, name, arguments):
+    if not getattr(worker, "_isolated_only", False):
+        return False
+    return (name in {"run_macro", "run_skill_script"} or
+            (name == "execute_code" and not arguments.get("isolated_label")))
+
+
+def _tool_summary(worker, name, arguments, success, text):
+    # Full skill text is for this turn's model. Only a receipt belongs in
+    # the transcript, including on error recovery and conversation reload.
+    if name == "use_skill" and success:
+        skill = arguments.get("name", "")
+        if skill in _ISOLATED_SKILLS:
+            worker._isolated_only = True
+        return "Loaded skill " + str(skill)
+    if name == "execute_code" and arguments.get("isolated_label") and not success:
+        worker._isolated_only = True
+    return text
+
+
 def _extract_latest_user_text(conversation) -> str:
     """Return the text of the most recent user-authored message.
 
@@ -239,13 +264,23 @@ class _LLMWorker(QThread):
 
     def __init__(self, conversation, system_prompt, *, registry=None,
                  filter_names=None, describe_fn=None, strip_images=False,
-                 start_index=0, needs_vision=False, parent=None):
+                 start_index=0, needs_vision=False, parent=None, skill_prompt=""):
         super().__init__(parent)
         # The turn arrives neutral: no vendor format, no rendered messages.
         # Each request is rendered for the client about to answer it,
         # which after a fallback may be a different vendor (#104).
         self.conversation = conversation
         self._work = conversation.fork_for_turn()
+        self._isolated_only = getattr(parent, "_active_skill_name", "") in _ISOLATED_SKILLS
+        if skill_prompt:
+            # The fork shares message dictionaries with the saved conversation.
+            # Add guidance only to the worker copy, retaining image attachments.
+            last = self._work.messages[-1]
+            content = last["content"]
+            guide = "\n\nSkill instructions for this turn only:\n" + skill_prompt
+            content = (content + guide if isinstance(content, str) else
+                       [*content, {"type": "text", "text": guide}])
+            self._work.messages[-1] = dict(last, content=content)
         self.system_prompt = system_prompt
         self.registry = registry
         self.filter_names = filter_names
@@ -544,6 +579,8 @@ class _LLMWorker(QThread):
                 if hook_result.get("block"):
                     result = {"success": False, "output": "",
                               "error": f"Blocked by hook: {hook_result.get('reason', '')}"}
+                elif _requires_isolation(self, tc.name, tc.arguments):
+                    result = {"success": False, "error": _ISOLATION_ERROR}
                 elif self.registry and (
                         tc.name == "optimize_iteration"
                         or getattr(self.registry.get(tc.name), "main_thread", True) is False):
@@ -563,7 +600,8 @@ class _LLMWorker(QThread):
                     "elapsed": elapsed, "turn": turn,
                 })
 
-                self._emit(self.tool_call_finished, tc.name, tc.id, success, result_text)
+                summary = _tool_summary(self, tc.name, tc.arguments, success, result_text)
+                self._emit(self.tool_call_finished, tc.name, tc.id, success, summary)
 
                 # Post-tool-use hook
                 _fire_hook("post_tool_use", {
@@ -576,7 +614,7 @@ class _LLMWorker(QThread):
                 })
 
                 self._work.add_tool_result(tc.id, result_text)
-                results.append({"tool_call_id": tc.id, "content": result_text})
+                results.append({"tool_call_id": tc.id, "content": summary})
 
 
             # Store tool call info so the parent can update the conversation
@@ -747,6 +785,8 @@ class _CodexWorker(_LLMWorker):
         hook = fire_hook("pre_tool_use", {"tool_name": name, "arguments": arguments, "turn": turn})
         if hook.get("block"):
             result = {"success": False, "output": "", "error": f"Blocked by hook: {hook.get('reason', '')}"}
+        elif _requires_isolation(self, name, arguments):
+            result = {"success": False, "error": _ISOLATION_ERROR}
         elif name == "optimize_iteration" or not self.registry.get(name).main_thread:
             tr = self.registry.execute(name, arguments)
             result = {"success": tr.success, "output": tr.output, "error": tr.error}
@@ -758,12 +798,13 @@ class _CodexWorker(_LLMWorker):
         text = output if success else f"Error: {error}"
         self._tool_timeline.append({"name": name, "success": success,
                                     "elapsed": time.time() - started, "turn": turn})
-        self._emit(self.tool_call_finished, name, call_id, success, text)
+        summary = _tool_summary(self, name, arguments, success, text)
+        self._emit(self.tool_call_finished, name, call_id, success, summary)
         previous = sum(len(t["assistant_text"]) for t in self._tool_results)
         self._tool_results.append({
             "assistant_text": self._full_response[previous:],
             "tool_calls": [{"id": call_id, "name": name, "arguments": arguments}],
-            "results": [{"tool_call_id": call_id, "content": text}],
+            "results": [{"tool_call_id": call_id, "content": summary}],
         })
         fire_hook("post_tool_use", {"tool_name": name, "arguments": arguments,
                                     "success": success, "output": output,
@@ -2361,7 +2402,7 @@ class ChatDockWidget(QDockWidget):
         # Continue with the normal send flow
         self._continue_send()
 
-    def _continue_send(self):
+    def _continue_send(self, skill_prompt=""):
         """Continue the send flow after optional compaction."""
         from ..core.system_prompt import build_system_prompt
         mode = get_config().mode
@@ -2423,16 +2464,18 @@ class ChatDockWidget(QDockWidget):
 
             # Optional tool reranking: filter schemas down to the top-N
             # relevant tools (+ pinned) based on the latest user message.
-            if not codex and cfg.rerank_method in ("keyword", "llm"):
+            if not codex and not skill_prompt and cfg.rerank_method in ("keyword", "llm"):
                 user_text = _extract_latest_user_text(self.conversation)
                 pairs = self._tool_registry.list_name_description_pairs()
                 ranked = _run_reranker(cfg, pairs, user_text)
                 filter_names = set(ranked)
+                if self._tool_registry.get("use_skill"):
+                    filter_names.add("use_skill")
                 try:
                     import FreeCAD as _App
                     _App.Console.PrintMessage(
                         "[FreeCAD AI] Reranker ({}): {} of {} tools -> {}\n".format(
-                            cfg.rerank_method, len(ranked), len(pairs),
+                            cfg.rerank_method, len(filter_names), len(pairs),
                             ", ".join(ranked))
                     )
                 except Exception:
@@ -2490,7 +2533,7 @@ class ChatDockWidget(QDockWidget):
         start_index = self.conversation.window_start()
         self._start_worker(
             self.conversation, system_prompt,
-            registry=self._tool_registry, filter_names=filter_names,
+            registry=self._tool_registry, filter_names=filter_names, skill_prompt=skill_prompt,
             describe_fn=describe_fn, strip_images=strip_images,
             start_index=start_index,
             needs_vision=self._needs_vision(
@@ -2817,7 +2860,10 @@ class ChatDockWidget(QDockWidget):
                                  getattr(self._worker, "_codex_stopped", False))):
             code_blocks = extract_code_blocks(full_response)
             if code_blocks and mode == "act":
-                self._handle_act_mode(code_blocks)
+                if getattr(self._worker, "_isolated_only", False):
+                    self._append_html(render_message("system", _ISOLATION_ERROR))
+                else:
+                    self._handle_act_mode(code_blocks)
 
         # After-changes viewport capture: queue screenshot for next message
         capture_mode = get_config().viewport_capture
@@ -3196,13 +3242,7 @@ class ChatDockWidget(QDockWidget):
         self._active_skill_name = skill_name
 
         if exec_result.get("inject_prompt"):
-            # Inject skill prompt and send to LLM
-            prompt_text = exec_result["inject_prompt"]
-            if args:
-                prompt_text += f"\n\nUser request: {args}"
-            self.conversation.add_user_message(prompt_text)
-            # Trigger LLM with the injected prompt
-            self._send_with_injected_prompt()
+            self._continue_send(skill_prompt=exec_result["inject_prompt"])
         elif exec_result.get("output"):
             self._append_html(render_message("system", exec_result["output"]))
             self.conversation.add_system_message(exec_result["output"])
@@ -3211,13 +3251,6 @@ class ChatDockWidget(QDockWidget):
                 "system", translate("ChatDockWidget", "Error: ") + exec_result["error"]))
 
         return True
-
-    def _send_with_injected_prompt(self):
-        """Send the current conversation to the LLM (used after skill injection).
-
-        Reuses _continue_send to ensure tools are available in Act mode.
-        """
-        self._continue_send()
 
     # ── UI helpers ──────────────────────────────────────────
 

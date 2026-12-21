@@ -454,7 +454,7 @@ def build_system_prompt(mode: str = "plan", agents_md: str = "",
             if skill_descriptions:
                 sections.extend([
                     skill_descriptions,
-                    "When relevant and available, load the matching guide with `use_skill`. "
+                    "Load a matching guide with `use_skill` (name without slash) only if absent this turn. "
                     "Use only registered tools, including connected MCP tools.",
                     "",
                 ])
