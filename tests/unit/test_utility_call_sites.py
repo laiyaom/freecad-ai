@@ -20,6 +20,18 @@ from unittest.mock import MagicMock, patch  # noqa: E402
 
 
 class TestCompaction:
+    def test_summary_preserves_cad_constraints_and_errors_without_image_data(self):
+        from freecad_ai.ui.chat_widget import _compaction_input
+        text = _compaction_input([
+            {"role": "user", "content": [{"type": "text", "text": "Width 42 mm"},
+                                         {"type": "image", "data": "imagebytes"}]},
+            {"role": "assistant", "tool_calls": [{"name": "create_body"}]},
+            {"role": "tool_result", "content": "Box001 " + "x" * 900 + "Rollback failed"},
+        ])
+        assert "Width 42 mm" in text and "imagebytes" not in text
+        assert "create_body" in text and "Box001" in text
+        assert text.endswith("Rollback failed")
+
     def test_requests_the_compaction_utility(self):
         from freecad_ai.ui.chat_widget import _CompactionWorker
         worker = _CompactionWorker("some conversation text")

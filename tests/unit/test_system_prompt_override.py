@@ -91,7 +91,7 @@ def test_override_is_used_unchanged_in_act_mode_with_tools(text):
     prompt = _build("act", text, tools_enabled=True)
     assert prompt.startswith(text)
     for part in (ACT_MODE, *REFERENCE):
-        assert part not in prompt
+        assert prompt.count(part) == text.count(part)
 
 
 @pytest.mark.parametrize("before", [
@@ -176,3 +176,30 @@ def test_default_prompt_is_composed_as_before():
         prompt = _build(mode, "")
         for part in (section, *REFERENCE):
             assert prompt.count(part) == 1
+
+
+@pytest.mark.parametrize("mode, tools", [
+    ("act", True), ("act", False), ("plan", False), ("plan", True),
+])
+def test_modeling_and_response_rules_match_available_tools(mode, tools, monkeypatch):
+    from freecad_ai.extensions.skills import SkillsRegistry
+    monkeypatch.setattr(SkillsRegistry, "get_descriptions",
+                        lambda self: "## Available Skills\n### shell")
+    prompt = _build(mode, "", tools_enabled=tools, agents_md="Project instructions")
+    assert "shape validity" in prompt
+    assert prompt.count(RESPONSE_FORMAT) == 1
+    assert "Project instructions" in prompt
+    if mode == "act" and tools:
+        assert prompt.count("## Available Skills") == 1
+        assert "use_skill" in prompt and "at most once" in prompt
+        assert FREECAD_API_REFERENCE not in prompt
+    else:
+        assert "use_skill" not in prompt
+        assert FREECAD_API_REFERENCE in prompt
+        assert "at most once" not in prompt
+
+
+def test_long_user_prompt_is_not_subject_to_default_budget():
+    text = "Preserve named dimensions.\n" * 500 + "Last instruction."
+    assert _build("act", text, tools_enabled=True).startswith(text)
+    assert _build("plan", text).startswith(text)

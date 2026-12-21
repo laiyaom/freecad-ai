@@ -668,12 +668,10 @@ class _CodexWorker(_LLMWorker):
                                                        strip_thinking=True)
             if self.start_index:
                 # Used only for a fresh thread. Native resume sends new_messages.
-                earlier = [m for m in self._work.messages[:self.start_index]
-                           if m.get("role") in ("user", "assistant") and
-                           isinstance(m.get("content"), str) and m["content"].strip()]
+                earlier = self._work.messages[:self.start_index]
                 if earlier:
                     excerpts = earlier[:2] + earlier[2:][-14:]
-                    history = "\n".join(m["role"] + ": " + m["content"][:600] for m in excerpts)
+                    history = _compaction_input(excerpts)
                     messages = [{"role": "user", "content": "Earlier history (excerpts):\n" + history}] + messages
             tools = self.registry.to_mcp_schema(self.filter_names) if self.registry else []
             # Accept checkpoints saved before schemas were sorted.
@@ -768,6 +766,19 @@ class _CodexWorker(_LLMWorker):
         return success, text
 
 
+def _compaction_input(messages):
+    """Keep text and tool outcomes, including errors at the end of long output."""
+    parts = []
+    for msg in messages:
+        text = Conversation.extract_text(msg.get("content"))
+        if len(text) > 500:
+            text = text[:300] + " … " + text[-190:]
+        calls = ", ".join(tc["name"] for tc in msg.get("tool_calls") or [])
+        label = msg["role"] + (f" called {calls}" if calls else "")
+        parts.append(f"[{label}] {text}")
+    return "\n".join(parts)
+
+
 class _CompactionWorker(QThread):
     """Background thread that summarizes older messages for context compaction."""
 
@@ -784,12 +795,11 @@ class _CompactionWorker(QThread):
                 {
                     "role": "user",
                     "content": (
-                        "Summarize the following conversation concisely. "
-                        "Focus on: what the user asked for, what was created/modified "
-                        "(object names, dimensions, operations), any errors encountered "
-                        "and how they were resolved, and the current state of the project. "
-                        "Keep technical details (names, numbers, tool calls) that would be "
-                        "needed to continue the conversation.\n\n"
+                        "Summarize the CAD session in the user's language. Preserve the latest "
+                        "requirements, exact dimensions, units, constraints, document and object "
+                        "names, and dependencies. Separate proposed steps from verified changes. "
+                        "Record failed attempts, rollback status, unresolved checks and the next "
+                        "unfinished step. Mark uncertain state for inspection before editing.\n\n"
                         "CONVERSATION:\n" + self.conversation_text
                     ),
                 }
@@ -2307,28 +2317,7 @@ class ChatDockWidget(QDockWidget):
             self._continue_send()
             return
 
-        # Build a text summary of older messages for the LLM to compress
-        summary_parts = []
-        for msg in older:
-            role = msg["role"]
-            content = msg.get("content", "")
-            if role == "tool_result":
-                # Truncate long tool results for the summary request
-                if len(content) > 500:
-                    content = content[:500] + "..."
-                summary_parts.append(f"[Tool Result] {content}")
-            elif role == "assistant" and msg.get("tool_calls"):
-                tc_names = [tc["name"] for tc in msg["tool_calls"]]
-                summary_parts.append(f"[Assistant] Called tools: {', '.join(tc_names)}")
-                if content:
-                    summary_parts.append(f"  Text: {content[:300]}")
-            else:
-                label = "User" if role == "user" else "Assistant" if role == "assistant" else "System"
-                if len(content) > 500:
-                    content = content[:500] + "..."
-                summary_parts.append(f"[{label}] {content}")
-
-        summary_text = "\n".join(summary_parts)
+        summary_text = _compaction_input(older)
 
         # Use a background thread to generate the summary
         self._set_loading(True)

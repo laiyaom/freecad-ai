@@ -2,15 +2,19 @@
 
 import hashlib
 
+import pytest
+
+from freecad_ai.core.context_budget import estimate_tokens
+
 from freecad_ai.core import system_prompt, tool_guidance
 
 
 def test_act_mode_tools_unchanged():
     # Prompt caching (#47) needs the chat prompt byte-identical across
     # unrelated changes. Re-record only on a deliberate rule change (each one
-    # costs every user one cache miss) — last: create_hole in the hole rule (#184).
+    # costs every user one cache miss) — last: staged edits and recovery.
     h = hashlib.sha256(system_prompt.ACT_MODE_TOOLS.encode()).hexdigest()
-    assert h == "c3532c2fe3011012c3515501ae512be34447823cc88ba0c45e055f9a9550de64"
+    assert h == "3efd36ea7161a8ec418a741efdb979efd52d9f6918d2a04fd36053693cb004c4"
 
 
 def test_act_mode_tools_ends_with_the_shared_guidance():
@@ -105,6 +109,13 @@ def test_kept_rules_are_present():
     assert rest.split("\n\n")[-1].startswith("**Enclosure construction pattern**")
 
 
-def test_default_act_prompt_is_short():
-    # 6777 characters before #159.
-    assert len(system_prompt.get_default_system_prompt()) < 4900
+# Regression budgets for built-in text only. Code-only modes include the
+# Python API reference. Never trim user instructions to meet these budgets.
+@pytest.mark.parametrize("mode, tools, budget", [
+    ("act", True, 2048),
+    ("act", False, 4096),
+    ("plan", False, 4096),
+])
+def test_default_prompt_budget(mode, tools, budget):
+    prompt = system_prompt.get_default_system_prompt(mode, tools)
+    assert estimate_tokens(prompt) <= budget

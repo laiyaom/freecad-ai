@@ -392,8 +392,8 @@ class BehaviorPage(SettingsPage):
         self.system_prompt_edit.setPlaceholderText(
             translate("SettingsDialog",
                       "Custom system prompt instructions. "
-                      "Dynamic sections (document state, skills, AGENTS.md) "
-                      "are always appended automatically."))
+                      "Relevant document, skill and project instructions "
+                      "are appended automatically."))
         if compact:
             self.system_prompt_edit.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
             self.system_prompt_edit.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
