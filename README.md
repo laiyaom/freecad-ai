@@ -237,6 +237,10 @@ Skills are reusable instruction sets stored in `<FreeCADAI dir>/skills/`. Invoke
 
 The prompt lists short descriptions. A slash command supplies the full guide to the current turn. Local history stores the command and attachments. A successful `use_skill` tool call stores a short receipt. Providers may retain their own context.
 
+In Act mode with tools enabled, the plugin matches Chinese and English modeling requests locally. For example, “创建一个 Xbox 游戏手柄” selects `complex-modeling`, `surface-modeling` and `isolated-modeling`. Asking for an editable feature tree favors `partdesign-modeling` instead of static imports. The chat shows the selected guides. A slash command takes priority, and `/complex-modeling` allows complementary guides. Automatic matching never runs a skill handler.
+
+During a matched turn, supported solid operations returning an object name receive shape, volume and bounding-box checks. The model receives validation guidance once. A failed modeling step triggers repair guidance and pauses supported edits until `get_document_state` succeeds. The model still decides how to split the parts and verify fit. Automatic matching considers the current typed request only, so use an explicit command for ambiguous follow-ups.
+
 **Built-in skills:**
 
 | Command | Description |

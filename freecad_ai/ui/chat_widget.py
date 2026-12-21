@@ -43,6 +43,7 @@ from ..core.conversation import CodexSession, Conversation
 from ..core.executor import extract_code_blocks, extract_truncated_block, execute_code
 from ..core.loop_control import (
     reasoning_to_persist, resolve_turn_outcome, should_continue_loop)
+from ..extensions.skill_flow import ISOLATED_SKILLS, SkillFlow
 from ..core.input_history import InputHistory
 from ..core.references import reference_token, references_from_selection
 from .message_view import (
@@ -187,7 +188,6 @@ def _run_reranker(cfg, pairs, user_text):
     )
 
 
-_ISOLATED_SKILLS = {"gear", "isolated-modeling", "lattice"}
 _ISOLATION_ERROR = ("Use execute_code with a nonempty isolated_label and assign "
                     "result_shape. Live replay is disabled for this turn.")
 
@@ -199,12 +199,30 @@ def _requires_isolation(worker, name, arguments):
             (name == "execute_code" and not arguments.get("isolated_label")))
 
 
+def _tool_block_reason(worker, name, arguments):
+    if _requires_isolation(worker, name, arguments):
+        return _ISOLATION_ERROR
+    flow = getattr(worker, "_skill_flow", None)
+    return flow.blocked(name) if flow else ""
+
+
+def _flow_result(worker, name, args, success, text):
+    flow = getattr(worker, "_skill_flow", None)
+    if not flow or (not success and _tool_block_reason(worker, name, args)):
+        return text
+    before = len(flow.loaded)
+    feedback = flow.feedback(name, args, success, text)
+    if len(flow.loaded) > before and name != "use_skill":
+        worker._emit(worker.fallback_note, "Skill · " + flow.loaded[-1])
+    return feedback
+
+
 def _tool_summary(worker, name, arguments, success, text):
     # Full skill text is for this turn's model. Only a receipt belongs in
     # the transcript, including on error recovery and conversation reload.
     if name == "use_skill" and success:
         skill = arguments.get("name", "")
-        if skill in _ISOLATED_SKILLS:
+        if skill in ISOLATED_SKILLS:
             worker._isolated_only = True
         return "Loaded skill " + str(skill)
     if name == "execute_code" and arguments.get("isolated_label") and not success:
@@ -264,14 +282,18 @@ class _LLMWorker(QThread):
 
     def __init__(self, conversation, system_prompt, *, registry=None,
                  filter_names=None, describe_fn=None, strip_images=False,
-                 start_index=0, needs_vision=False, parent=None, skill_prompt=""):
+                 start_index=0, needs_vision=False, parent=None, skill_prompt="", skill_flow=None):
         super().__init__(parent)
         # The turn arrives neutral: no vendor format, no rendered messages.
         # Each request is rendered for the client about to answer it,
         # which after a fallback may be a different vendor (#104).
         self.conversation = conversation
         self._work = conversation.fork_for_turn()
-        self._isolated_only = getattr(parent, "_active_skill_name", "") in _ISOLATED_SKILLS
+        self._isolated_only = getattr(parent, "_active_skill_name", "") in ISOLATED_SKILLS
+        self._skill_flow = skill_flow
+        if skill_flow:
+            skill_prompt = skill_flow.prompt
+            self._isolated_only |= skill_flow.isolated
         if skill_prompt:
             # The fork shares message dictionaries with the saved conversation.
             # Add guidance only to the worker copy, retaining image attachments.
@@ -579,8 +601,8 @@ class _LLMWorker(QThread):
                 if hook_result.get("block"):
                     result = {"success": False, "output": "",
                               "error": f"Blocked by hook: {hook_result.get('reason', '')}"}
-                elif _requires_isolation(self, tc.name, tc.arguments):
-                    result = {"success": False, "error": _ISOLATION_ERROR}
+                elif (reason := _tool_block_reason(self, tc.name, tc.arguments)):
+                    result = {"success": False, "error": reason}
                 elif self.registry and (
                         tc.name == "optimize_iteration"
                         or getattr(self.registry.get(tc.name), "main_thread", True) is False):
@@ -613,7 +635,8 @@ class _LLMWorker(QThread):
                     "turn": turn,
                 })
 
-                self._work.add_tool_result(tc.id, result_text)
+                self._work.add_tool_result(tc.id, _flow_result(
+                    self, tc.name, tc.arguments, success, result_text))
                 results.append({"tool_call_id": tc.id, "content": summary})
 
 
@@ -719,7 +742,7 @@ class _CodexWorker(_LLMWorker):
             tools.sort(key=lambda t: t["name"])
             if self.registry:
                 cfg = get_config()
-                if cfg.rerank_method in ("keyword", "llm"):
+                if not getattr(self, "_skill_flow", None) and cfg.rerank_method in ("keyword", "llm"):
                     ranked = _run_reranker(cfg, self.registry.list_name_description_pairs(),
                                            _extract_latest_user_text(self._work))
                     # Dynamic tool schemas are fixed at thread creation.
@@ -785,8 +808,8 @@ class _CodexWorker(_LLMWorker):
         hook = fire_hook("pre_tool_use", {"tool_name": name, "arguments": arguments, "turn": turn})
         if hook.get("block"):
             result = {"success": False, "output": "", "error": f"Blocked by hook: {hook.get('reason', '')}"}
-        elif _requires_isolation(self, name, arguments):
-            result = {"success": False, "error": _ISOLATION_ERROR}
+        elif (reason := _tool_block_reason(self, name, arguments)):
+            result = {"success": False, "error": reason}
         elif name == "optimize_iteration" or not self.registry.get(name).main_thread:
             tr = self.registry.execute(name, arguments)
             result = {"success": tr.success, "output": tr.output, "error": tr.error}
@@ -809,7 +832,7 @@ class _CodexWorker(_LLMWorker):
         fire_hook("post_tool_use", {"tool_name": name, "arguments": arguments,
                                     "success": success, "output": output,
                                     "error": error, "turn": turn})
-        return success, text
+        return success, _flow_result(self, name, arguments, success, text)
 
 
 def _compaction_input(messages):
@@ -2416,8 +2439,13 @@ class ChatDockWidget(QDockWidget):
         optimize_caching = not codex and cfg.optimize_prompt_caching
         use_tools = cfg.enable_tools and mode == "act" and (codex or cfg.supports_tools)
         filter_names = None
+        skill_flow = None
 
         if use_tools:
+            explicit = getattr(self, "_active_skill_name", "") if skill_prompt else ""
+            skill_flow = SkillFlow.for_turn(self.conversation.messages, explicit, skill_prompt)
+            if skill_flow and not explicit:
+                self._active_skill_name = skill_flow.loaded[0]
             # Connect MCP servers on first tool-enabled send
             if not self._mcp_connected:
                 self._connect_mcp_servers(cfg)
@@ -2464,7 +2492,7 @@ class ChatDockWidget(QDockWidget):
 
             # Optional tool reranking: filter schemas down to the top-N
             # relevant tools (+ pinned) based on the latest user message.
-            if not codex and not skill_prompt and cfg.rerank_method in ("keyword", "llm"):
+            if not codex and not skill_prompt and not skill_flow and cfg.rerank_method in ("keyword", "llm"):
                 user_text = _extract_latest_user_text(self.conversation)
                 pairs = self._tool_registry.list_name_description_pairs()
                 ranked = _run_reranker(cfg, pairs, user_text)
@@ -2534,6 +2562,7 @@ class ChatDockWidget(QDockWidget):
         self._start_worker(
             self.conversation, system_prompt,
             registry=self._tool_registry, filter_names=filter_names, skill_prompt=skill_prompt,
+            skill_flow=skill_flow,
             describe_fn=describe_fn, strip_images=strip_images,
             start_index=start_index,
             needs_vision=self._needs_vision(
@@ -2562,6 +2591,11 @@ class ChatDockWidget(QDockWidget):
         self._tool_results_stored = False
         self._summary_rendered = False
         self._turn_notes = []
+        flow = worker_kwargs.get("skill_flow")
+        if flow:
+            note = "Skills · " + " → ".join(flow.loaded)
+            self._turn_notes.append(note)
+            self._append_html(_render_note(note))
         self._turn_start = len(conversation.messages)
         self._turn_mode = get_config().mode
         self._turn_open = True
@@ -3069,6 +3103,8 @@ class ChatDockWidget(QDockWidget):
             token = modeling_worker.set(worker)
             try:
                 tool_result = self._tool_registry.execute(tool_name, arguments)
+                if getattr(worker, "_skill_flow", None):
+                    SkillFlow.check_result(tool_name, arguments, tool_result)
             finally:
                 modeling_worker.reset(token)
             result = {
