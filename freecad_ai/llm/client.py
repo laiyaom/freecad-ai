@@ -1462,7 +1462,7 @@ def create_client(cfg=None, utility: str | None = None, *,
         cfg = get_config()
     chosen = (cfg.profiles[profile] if profile in cfg.profiles
               else resolve_profile(cfg, utility))
-    if cfg.uses_codex and not cfg.active_profile and not any(
+    if not cfg.active_profile and not any(
             chosen is candidate for candidate in cfg.profiles.values()):
         raise RuntimeError("Select an API provider in Settings → API Providers.")
 

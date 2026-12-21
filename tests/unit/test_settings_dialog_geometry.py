@@ -117,3 +117,60 @@ def test_connection_tabs_fit_and_save_openai_api_key(qapp, tmp_config_dir):
     finally:
         dlg.close()
         dlg.deleteLater()
+
+
+def test_subscription_toggle_persists_without_selecting_an_api(qapp, tmp_config_dir):
+    from freecad_ai.config import get_config, load_config
+    cfg = get_config()
+    dlg = SettingsDialog(tabbed=True)
+    try:
+        tabs = dlg.findChild(QtWidgets.QTabWidget)
+        assert tabs.tabText(0) == "Subscription"
+        checkboxes = dlg.codex_page.findChildren(QtWidgets.QCheckBox)
+        assert len(checkboxes) == 1
+        check = checkboxes[0]
+        assert check.text() == "ChatGPT"
+        assert check.isChecked()
+        check.setChecked(False)
+        dlg._save()
+        assert cfg.chat_backend == "none"
+        assert not cfg.subscription_enabled
+        assert cfg.active_profile == ""
+        restored = load_config()
+        assert restored.chat_backend == "none"
+        assert not restored.subscription_enabled
+        assert restored.active_profile == ""
+        assert len(restored.profiles) == len(cfg.profiles)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+    dlg = SettingsDialog(tabbed=True)
+    try:
+        assert not dlg.codex_page.chatgpt_check.isChecked()
+        assert dlg.provider_section.profile_combo.currentIndex() == -1
+        dlg.codex_page.chatgpt_check.setChecked(True)
+        dlg._save()
+        assert cfg.subscription_enabled
+        assert cfg.chat_backend == "codex"
+        assert cfg.active_profile == ""
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_subscription_toggle_keeps_selected_api(qapp, tmp_config_dir):
+    from freecad_ai.config import get_config
+    cfg = get_config()
+    cfg.chat_backend = "provider"
+    cfg.active_profile = "openai"
+    dlg = SettingsDialog(tabbed=True)
+    try:
+        dlg.codex_page.chatgpt_check.setChecked(False)
+        dlg._save()
+        assert not cfg.subscription_enabled
+        assert cfg.chat_backend == "provider"
+        assert cfg.active_profile == "openai"
+    finally:
+        dlg.close()
+        dlg.deleteLater()

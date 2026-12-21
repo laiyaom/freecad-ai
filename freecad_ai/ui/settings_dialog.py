@@ -9,7 +9,7 @@ from ..i18n import translate
 from ..config import get_config, is_untouched_preset, notify_config_changed, save_current_config
 from .provider_section import ProviderSection
 from .settings_pages import BehaviorPage, McpPage, ProviderPage, ToolsPage
-from .settings_pages.codex_page import CodexPage
+from .settings_pages.codex_page import SubscriptionPage
 
 QDialog = QtWidgets.QDialog
 QVBoxLayout = QtWidgets.QVBoxLayout
@@ -71,7 +71,7 @@ class SettingsDialog(QDialog):
     def _build_ui(self, codex_only, tabbed):
         outer_layout = QVBoxLayout(self)
 
-        self.codex_page = CodexPage() if tabbed else None
+        self.codex_page = SubscriptionPage() if tabbed else None
         self.provider_page = None
         if not codex_only:
             self.provider_page = ProviderPage()
@@ -91,7 +91,7 @@ class SettingsDialog(QDialog):
             outer_layout.setSpacing(12)
             tabs = QtWidgets.QTabWidget()
             for page, title in (
-                (self.codex_page, "Codex"),
+                (self.codex_page, "Subscription"),
                 (self.provider_page, "API Providers"),
                 (self.behavior_page, "General"),
                 (self.tools_page, "Tools && Skills"),
@@ -100,7 +100,7 @@ class SettingsDialog(QDialog):
                 if page is not None:
                     tabs.addTab(self._scroll_pages([page], compact=True),
                                 translate("SettingsDialog", title))
-            if tabbed and get_config().chat_backend != "codex" and self.provider_page is not None:
+            if tabbed and get_config().chat_backend == "provider" and self.provider_page is not None:
                 tabs.setCurrentIndex(1)
             outer_layout.addWidget(tabs, 1)
         else:

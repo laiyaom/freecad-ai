@@ -326,8 +326,8 @@ class ProviderSection(QWidget):
         # Named in the "Use global" row's tooltip.
         self._global_thinking = cfg.thinking
         self._profiles = copy.deepcopy(cfg.profiles)
-        self._allow_empty_profiles = cfg.uses_codex
-        self._active_profile = "" if cfg.uses_codex else cfg.active_profile
+        self._allow_empty_profiles = cfg.chat_backend != "provider"
+        self._active_profile = "" if self._allow_empty_profiles else cfg.active_profile
         self._utility_profiles = dict(cfg.utility_profiles)
         self._fallback_profiles = list(cfg.fallback_profiles)
         shown = label if label in self._profiles else self._active_profile
@@ -342,7 +342,7 @@ class ProviderSection(QWidget):
         self._commit_profile_fields()
         cfg.profiles = copy.deepcopy(self._profiles)
         cfg.active_profile = self._active_profile
-        if cfg.uses_codex and self._active_profile:
+        if self._active_profile:
             cfg.chat_backend = "provider"
         cfg.utility_profiles = self._collect_utility_profiles(
             self._utility_profiles)

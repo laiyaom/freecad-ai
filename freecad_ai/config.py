@@ -599,7 +599,7 @@ class AppConfig:
     # here; it is skipped at run time, so switching the active profile
     # never rewrites this list.
     fallback_profiles: list = field(default_factory=list)
-    chat_backend: str = "provider"  # provider, codex, or codex_api
+    chat_backend: str = "provider"  # provider, codex, none, or legacy codex_api
     codex_model: str = ""  # empty = local Codex default
     codex_reasoning_effort: str = ""  # empty = Codex default
     codex_api_key: str = ""
@@ -786,21 +786,25 @@ class AppConfig:
     # is naturally bounded by the number of distinct documents ever edited.
     max_backups: int = 0
     api_presets_initialized: bool = False
+    subscription_enabled: bool = True
 
     def __post_init__(self):
+        if not self.subscription_enabled and self.chat_backend == "codex":
+            self.chat_backend = "none"
+            self.active_profile = ""
         self._ensure_profile()
 
     def _ensure_profile(self) -> None:
-        """Resolve the active API label. Codex can run without API profiles."""
+        """Resolve the active API label for an API chat connection."""
         if not self.profiles:
-            if self.uses_codex:
+            if self.chat_backend != "provider":
                 self.active_profile = ""
                 return
             default = ProviderConfig()
             self.profiles = {default.name: default}
             self.active_profile = default.name
         if self.active_profile not in self.profiles:
-            self.active_profile = "" if self.uses_codex else next(iter(self.profiles))
+            self.active_profile = "" if self.chat_backend != "provider" else next(iter(self.profiles))
 
     @property
     def uses_codex(self) -> bool:
@@ -914,7 +918,7 @@ class AppConfig:
         filtered = {k: v for k, v in data.items() if k in known}
         cfg = cls(profiles=profiles, **filtered)
 
-        if not raw_profiles and (not cfg.uses_codex or
+        if not raw_profiles and (cfg.chat_backend == "provider" or
                                  (raw_profiles is None and
                                   (legacy_provider or data.get("rerank_llm_model")))):
             cls._migrate_flat_provider(cfg, legacy_provider or {}, data)
@@ -1003,7 +1007,7 @@ def _migrate_codex_api_connection(cfg: AppConfig) -> bool:
     selected = cfg.chat_backend == "codex_api"
     if not key:
         if selected:
-            cfg.chat_backend = "codex"
+            cfg.chat_backend = "codex" if cfg.subscription_enabled else "none"
         return selected
 
     preset = ProviderConfig.from_preset("openai")
@@ -1089,7 +1093,7 @@ def load_config() -> AppConfig:
             cfg.api_presets_initialized = True
             changed = True
         changed = _migrate_codex_api_connection(cfg) or changed
-        if cfg.uses_codex and cfg.active_profile:
+        if cfg.chat_backend != "provider" and cfg.active_profile:
             cfg.active_profile = ""
             changed = True
         # Seed the agent recipes (#139) in memory, and persist them only

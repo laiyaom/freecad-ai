@@ -1355,7 +1355,8 @@ class ChatDockWidget(QDockWidget):
         self.connection_combo = QComboBox()
         self.connection_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.connection_combo.setMinimumContentsLength(12)
-        self.connection_combo.setToolTip("Select a Codex access method or API provider profile.")
+        self.connection_combo.setPlaceholderText("Select a connection")
+        self.connection_combo.setToolTip("Select a subscription or API provider profile.")
         self.connection_combo.currentIndexChanged.connect(self._on_connection_changed)
         layout.addWidget(self.connection_combo)
         self._model_row = QtWidgets.QWidget()
@@ -1648,6 +1649,11 @@ class ChatDockWidget(QDockWidget):
 
         text = self.input_edit.toPlainText().strip()
         if not text:
+            return
+
+        if get_config().chat_backend == "none":
+            self._append_html(render_message("system",
+                "Select an API provider or enable ChatGPT in Settings → Subscription."))
             return
 
         self.input_edit.clear()
@@ -2001,7 +2007,8 @@ class ChatDockWidget(QDockWidget):
         combo = self.connection_combo
         combo.blockSignals(True)
         combo.clear()
-        combo.addItem("Codex · Subscription", "codex")
+        if cfg.subscription_enabled:
+            combo.addItem("Codex · Subscription", "codex")
         for label, profile in cfg.profiles.items():
             title = label if label == profile.name else f"{label} ({profile.name})"
             combo.addItem(f"API · {title}", "provider:" + label)
@@ -2036,9 +2043,11 @@ class ChatDockWidget(QDockWidget):
         if selection.startswith("provider:"):
             cfg.chat_backend = "provider"
             cfg.active_profile = selection[len("provider:"):]
-        else:
+        elif selection == "codex" and cfg.subscription_enabled:
             cfg.chat_backend = selection
             cfg.active_profile = ""
+        else:
+            return
         save_current_config()
         notify_config_changed()
 
