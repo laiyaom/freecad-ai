@@ -74,7 +74,7 @@ def test_the_content_fits_without_a_horizontal_scrollbar(dialog):
             "settings content is wider than its viewport")
 
 
-def test_connection_tabs_fit_and_save_codex_api_key(qapp, tmp_config_dir):
+def test_connection_tabs_fit_and_save_openai_api_key(qapp, tmp_config_dir):
     from freecad_ai.config import get_config
     cfg = get_config()
     cfg.chat_backend = "codex"
@@ -92,15 +92,28 @@ def test_connection_tabs_fit_and_save_codex_api_key(qapp, tmp_config_dir):
             assert area.widget().width() <= area.viewport().width()
             assert area.horizontalScrollBar().maximum() == 0
         assert not dlg.codex_page.findChildren(QtWidgets.QLineEdit)
-        api_edit = dlg.provider_page.codex_api_page.api_key_edit
-        assert api_edit.isVisible() is False
+        section = dlg.provider_section
+        api_edit = section.api_key_edit
+        assert not api_edit.isVisible()
         tabs.setCurrentIndex(1)
         qapp.processEvents()
+        assert section.profile_combo.currentIndex() == -1
+        assert not section.profile_active_check.isChecked()
+        assert not api_edit.isVisible()
+        assert section.profile_combo.count() == len(cfg.profiles)
+        assert section.profile_combo.findText("Codex") == -1
+        section.profile_combo.setCurrentIndex(section.profile_combo.findData("openai"))
+        qapp.processEvents()
         assert api_edit.isVisible()
+        assert section.current_provider_name() == "openai"
+        assert tabs.widget(1).horizontalScrollBar().maximum() == 0
+        assert not section.profile_active_check.isChecked()
+        assert section.active_label() == ""
         api_edit.setText("file:/my-api-key")
         dlg._save()
-        assert cfg.codex_api_key == "file:/my-api-key"
+        assert cfg.profiles["openai"].api_key == "file:/my-api-key"
         assert cfg.chat_backend == "codex"
+        assert cfg.active_profile == ""
     finally:
         dlg.close()
         dlg.deleteLater()

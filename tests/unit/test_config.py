@@ -291,7 +291,8 @@ class TestSaveLoad:
         c = load_config()
         assert c.mode == "plan"
         assert c.chat_backend == "codex"
-        assert c.profiles == {}
+        assert set(c.profiles) == set(PROVIDER_PRESETS)
+        assert c.active_profile == ""
 
     def test_new_install_compacts_above_64k(self, tmp_config_dir):
         """Tool schemas + system prompt alone are ~16.5k tokens, so the old
@@ -468,9 +469,11 @@ class TestParamStoreMigration:
             bools={"EnableTools": False})
         removed = self._run(monkeypatch, group)
         cfg = config_mod.load_config()
-        assert (cfg.provider.name, cfg.provider.model) == ("ollama", "qwen3:8b")
-        assert cfg.provider.base_url == "http://h:11434/v1"
-        assert cfg.provider.api_key == "sk-x"
+        profile = cfg.profiles["ollama"]
+        assert (profile.name, profile.model) == ("ollama", "qwen3:8b")
+        assert profile.base_url == "http://h:11434/v1"
+        assert profile.api_key == "sk-x"
+        assert cfg.active_profile == ""
         assert (cfg.mode, cfg.thinking) == ("act", "on")
         assert (cfg.max_tokens, cfg.enable_tools) == (9000, False)
         with open(config_mod.CONFIG_FILE) as f:
@@ -495,13 +498,14 @@ class TestParamStoreMigration:
             self, tmp_config_dir, monkeypatch):
         """#12: a missing key is not index 0."""
         self._run(monkeypatch, self._group(strings={"Model": "m"}))
-        assert config_mod.load_config().provider.name == "anthropic"
+        assert config_mod.load_config().profiles["anthropic"].name == "anthropic"
 
     def test_out_of_range_indices_are_ignored(self, tmp_config_dir, monkeypatch):
         self._run(monkeypatch, self._group(
             ints={"ProviderIndex": 99, "ModeIndex": 99, "ThinkingIndex": 99}))
         cfg = config_mod.load_config()
-        assert cfg.profiles == {}
+        assert set(cfg.profiles) == set(PROVIDER_PRESETS)
+        assert cfg.active_profile == ""
         assert cfg.mode == config_mod.AppConfig().mode
         assert cfg.thinking == config_mod.AppConfig().thinking
 
@@ -509,7 +513,7 @@ class TestParamStoreMigration:
         """Stored indices are positional: 11 was cloudflare before #97, 21
         is custom since #97. Reordering the registry must not move them."""
         self._run(monkeypatch, self._group(ints={"ProviderIndex": 21}))
-        assert config_mod.load_config().provider.name == "custom"
+        assert config_mod.load_config().profiles["custom"].name == "custom"
         assert config_mod._LEGACY_PARAM_PROVIDERS[11] == "cloudflare-workers-ai"
         assert len(config_mod._LEGACY_PARAM_PROVIDERS) == 22
 
@@ -523,7 +527,7 @@ class TestParamStoreMigration:
 
         monkeypatch.setattr(config_mod, "save_config", disk_full)
         cfg = config_mod.load_config()
-        assert cfg.provider.model == "m"
+        assert cfg.profiles["anthropic"].model == "m"
         assert removed == []
         assert "No space left" in caplog.text
 

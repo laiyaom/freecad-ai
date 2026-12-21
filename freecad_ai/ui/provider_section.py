@@ -15,7 +15,7 @@ import re
 
 from .compat import QtWidgets, QtCore
 from ..i18n import translate, QT_TRANSLATE_NOOP
-from ..config import PROVIDER_PRESETS, ProviderConfig
+from ..config import PROVIDER_PRESETS, ProviderConfig, is_untouched_preset
 from ..llm.providers import get_api_style, get_provider_names
 
 QWidget = QtWidgets.QWidget
@@ -119,6 +119,8 @@ class ProviderSection(QWidget):
         # ── Profile selector ────────────────────────────────────────
         profile_row = QHBoxLayout()
         self.profile_combo = QComboBox()
+        self.profile_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.profile_combo.setMinimumContentsLength(12)
         self.profile_combo.setToolTip(translate(
             "SettingsDialog",
             "Named connection. Utilities below can each use a different one."))
@@ -130,7 +132,7 @@ class ProviderSection(QWidget):
                   self.profile_delete_btn):
             profile_row.addWidget(b)
         provider_layout.addRow(translate("SettingsDialog", "Profile:"), profile_row)
-        self.profile_combo.setPlaceholderText(translate("SettingsDialog", "No API profiles"))
+        self.profile_combo.setPlaceholderText(translate("SettingsDialog", "Select a profile"))
 
         # Keep the profile selector available when no API connection exists.
         self._profile_details = QWidget()
@@ -144,10 +146,8 @@ class ProviderSection(QWidget):
             "SettingsDialog", "Use this profile for chat"))
         self.profile_active_check.setToolTip(translate(
             "SettingsDialog",
-            "The ticked profile is the one the main chat runs on.\n"
-            "Utilities below inherit it unless they name their own.\n"
-            "To move it, tick a different profile — there is always\n"
-            "exactly one."))
+            "Select this API profile as the chat connection.\n"
+            "Utilities inherit it unless they name their own."))
         self.profile_active_check.toggled.connect(
             self._on_profile_active_toggled)
         details_layout.addRow("", self.profile_active_check)
@@ -264,6 +264,8 @@ class ProviderSection(QWidget):
         self.utility_combos = {}
         for utility, ulabel in self.UTILITIES:
             combo = QComboBox()
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
             combo.setToolTip(translate(
                 "SettingsDialog",
                 "Which profile this job runs on. Leave inherited to use "
@@ -290,6 +292,8 @@ class ProviderSection(QWidget):
         fb_layout.addWidget(self.fallback_list)
         fb_row = QHBoxLayout()
         self.fallback_picker = QComboBox()
+        self.fallback_picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.fallback_picker.setMinimumContentsLength(12)
         fb_row.addWidget(self.fallback_picker, 1)
         self.fallback_add_btn = QPushButton(translate("SettingsDialog", "Add"))
         self.fallback_remove_btn = QPushButton(
@@ -323,7 +327,7 @@ class ProviderSection(QWidget):
         self._global_thinking = cfg.thinking
         self._profiles = copy.deepcopy(cfg.profiles)
         self._allow_empty_profiles = cfg.uses_codex
-        self._active_profile = cfg.active_profile
+        self._active_profile = "" if cfg.uses_codex else cfg.active_profile
         self._utility_profiles = dict(cfg.utility_profiles)
         self._fallback_profiles = list(cfg.fallback_profiles)
         shown = label if label in self._profiles else self._active_profile
@@ -338,6 +342,8 @@ class ProviderSection(QWidget):
         self._commit_profile_fields()
         cfg.profiles = copy.deepcopy(self._profiles)
         cfg.active_profile = self._active_profile
+        if cfg.uses_codex and self._active_profile:
+            cfg.chat_backend = "provider"
         cfg.utility_profiles = self._collect_utility_profiles(
             self._utility_profiles)
         cfg.fallback_profiles = list(self._fallback_profiles)
@@ -469,7 +475,8 @@ class ProviderSection(QWidget):
             raise ValueError("At least one profile is required")
         del self._profiles[label]
         if self._active_profile == label:
-            self._active_profile = next(iter(self._profiles), "")
+            self._active_profile = ("" if getattr(self, "_allow_empty_profiles", False)
+                                    else next(iter(self._profiles), ""))
         for utility, mapped in list(self._utility_profiles.items()):
             if mapped == label:
                 self._utility_profiles[utility] = ""
@@ -505,7 +512,8 @@ class ProviderSection(QWidget):
                     self.profile_combo.setCurrentIndex(idx)
                     break
             else:
-                self.profile_combo.setCurrentIndex(0)
+                self.profile_combo.setCurrentIndex(
+                    -1 if getattr(self, "_allow_empty_profiles", False) else 0)
         finally:
             self.profile_combo.blockSignals(False)
         self._refresh_utility_combos()
@@ -607,7 +615,7 @@ class ProviderSection(QWidget):
         while label in self._profiles:
             label, n = f"{base} {n}", n + 1
         self._commit_profile_fields()
-        if not self._profiles:
+        if not self._profiles and not getattr(self, "_allow_empty_profiles", False):
             self._active_profile = label
         if getattr(self, "_allow_empty_profiles", False):
             self._profiles[label] = ProviderConfig(name="custom", base_url="", model="")
@@ -649,6 +657,7 @@ class ProviderSection(QWidget):
             QMessageBox.warning(
                 self, translate("SettingsDialog", "Delete profile"), str(e))
             return
+        self._current_profile_label = self._active_profile
         self._refresh_profile_combo()
         self._show_profile(self._active_profile)
 
@@ -664,7 +673,8 @@ class ProviderSection(QWidget):
         """
         return sorted(
             label for label, prof in profiles.items()
-            if _URL_PLACEHOLDER_RE.search(
+            if not is_untouched_preset(label, prof)
+            and _URL_PLACEHOLDER_RE.search(
                 getattr(prof, "base_url", "") or ""))
 
     def _fill_thinking_combo(self, api_style: str) -> None:
@@ -828,6 +838,9 @@ class ProviderSection(QWidget):
         prof = self._profiles.get(label)
         self._current_profile_label = label
         if prof is None:
+            self.profile_active_check.blockSignals(True)
+            self.profile_active_check.setChecked(False)
+            self.profile_active_check.blockSignals(False)
             self.model_edit.clear()
             self.api_key_edit.clear()
             self.base_url_edit.clear()
@@ -878,9 +891,8 @@ class ProviderSection(QWidget):
             self.profile_active_check.setChecked(is_active)
         finally:
             self.profile_active_check.blockSignals(False)
-        # Disabled while ticked: there is always exactly one active
-        # profile, so the way to move it is to tick a different one, not
-        # to untick this one.
+        # A different profile is selected by ticking its checkbox.
+        # Codex connections start with no API profile checked.
         self.profile_active_check.setEnabled(not is_active)
         self.profileShown.emit(prof)
 

@@ -41,6 +41,7 @@ def cfg(tmp_config_dir):
                             params={"top_k": 40}),
     }
     c.active_profile = "a"
+    c.chat_backend = "provider"
     c.rerank_method = "off"
     c.rerank_top_n = 15
     return c

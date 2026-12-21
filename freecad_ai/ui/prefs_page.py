@@ -99,7 +99,7 @@ class FreeCADAIProviderPrefs(_PrefsPageBase):
 
     def _make_page(self):
         from .settings_pages.provider_page import ProviderPage
-        return ProviderPage(include_codex_api=True)
+        return ProviderPage()
 
     def _after_saved(self, cfg):
         """saveSettings() cannot veto FreeCAD's OK, so warn after saving."""

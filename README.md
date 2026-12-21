@@ -74,18 +74,18 @@ Both UIs edit the same file, `<FreeCADAI dir>/config.json`; FreeCAD's own parame
 
 ### Choose a chat connection
 
-The chat dock defaults to **Codex · Subscription** on a fresh installation. API connections appear in the connection picker after you configure them in Settings → API Providers. Both Codex authentication modes support model and reasoning effort selection.
+The chat dock defaults to **Codex · Subscription** on a fresh installation. API provider presets are available in the connection picker and in Settings → API Providers, with no API profile selected by default. Codex Subscription supports model and reasoning effort selection.
 
-1. Install [Codex CLI](https://learn.chatgpt.com/docs/cli). For Subscription, sign in using `codex login` with your ChatGPT account. For API Key, enter an OpenAI API key in Settings → API Providers → Codex API.
+1. Install [Codex CLI](https://learn.chatgpt.com/docs/cli). Sign in using `codex login` with your ChatGPT account. To use OpenAI API instead, select the OpenAI profile in Settings → API Providers and configure your API key.
 2. Select the **FreeCAD AI** workbench to open the chat dock. Enable **Keep chat panel open when switching workbenches** in Settings to also restore it when FreeCAD starts.
 3. Choose a model from the **Codex model** picker, or leave **Codex default** selected. Choose the reasoning effort from **Effort**, which lists the selected model's supported levels. **Refresh** fetches the current model IDs and reasoning efforts for the selected Codex connection. On macOS, the ChatGPT app’s bundled Codex CLI is preferred when installed.
 4. In **Settings → General → CAD mode**, choose **Plan** to review suggestions or **Act** to let Codex call FreeCAD tools.
 
-This integration uses the [Codex App Server](https://learn.chatgpt.com/docs/app-server) over stdio with an isolated API authentication session for API Key mode. Model and reasoning effort selections are saved separately for each mode. Subscription usage uses your plan; API key usage is billed by the API.
+The subscription integration uses the [Codex App Server](https://learn.chatgpt.com/docs/app-server) over stdio. Codex usage uses your subscription plan; OpenAI API usage is billed by the API.
 
 In Subscription mode, each FreeCAD chat keeps its native Codex thread. Codex automatically compacts its context according to its model and configuration. The conversation is saved after each completed turn; use **Load** in the chat dock to continue it after restarting FreeCAD. Only new messages are sent to a resumed thread, and the full local transcript remains available. If a saved Codex thread is missing or its registered tools change, the plugin starts a new thread using recent local history. An interrupted turn that may have changed the native history is also recovered from local history to avoid replaying the same turn in an inconsistent thread.
 
-For other providers, create a connection profile with its provider, base URL, API key and model in **Settings → API Providers**, test the connection, then select that profile from the chat connection picker. The integration has been tested with Codex CLI 0.169.0 and the ChatGPT desktop bundle on FreeCAD 26.3 on macOS.
+For other providers, select a preset profile or create a new profile in **Settings → API Providers**, configure its base URL, API key and model, test the connection, then select that profile from the chat connection picker. The integration has been tested with Codex CLI 0.169.0 and the ChatGPT desktop bundle on FreeCAD 26.3 on macOS.
 
 ### Configuration paths
 

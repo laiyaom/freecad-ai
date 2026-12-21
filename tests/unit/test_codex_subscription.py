@@ -312,39 +312,90 @@ def test_api_login_uses_isolated_home_and_cleans_it(monkeypatch):
     assert module.os.environ["CODEX_HOME"] == "/shared-user-codex-home"
 
 
-def test_default_install_uses_subscription_without_api_profiles(tmp_config_dir):
-    from freecad_ai.config import load_config, save_config, ProviderConfig
+def test_default_install_keeps_all_api_presets_unselected(tmp_config_dir):
+    from freecad_ai.config import load_config, save_config, ProviderConfig, PROVIDER_PRESETS
 
     fresh = load_config()
     assert fresh.chat_backend == "codex"
-    assert fresh.profiles == {}
+    assert set(fresh.profiles) == set(PROVIDER_PRESETS)
     assert fresh.active_profile == ""
     assert "provider" not in fresh.to_dict()
+    assert all(profile == ProviderConfig.from_preset(label)
+               for label, profile in fresh.profiles.items())
+    del fresh.profiles["gemini"]
     save_config(fresh)
-    assert load_config().profiles == {}
-    preset = ProviderConfig()
-    preset.apply_preset("openai")
+    assert "gemini" not in load_config().profiles
+    assert load_config().active_profile == ""
+
+    preset = ProviderConfig.from_preset("openai")
     for label, profile in (("anthropic", ProviderConfig()),
                            ("anthropic", preset), ("openai", preset)):
         save_config(AppConfig(chat_backend="codex", profiles={label: profile}))
-        assert load_config().profiles == {}
-    local = ProviderConfig()
-    local.apply_preset("ollama")
+        restored = load_config()
+        assert set(restored.profiles) == set(PROVIDER_PRESETS)
+        assert restored.active_profile == ""
+        assert restored.profiles["anthropic"].name == "anthropic"
+
+    local = ProviderConfig.from_preset("ollama")
     save_config(AppConfig(chat_backend="codex", profiles={"local": local}))
-    assert load_config().profiles == {"local": local}
+    assert load_config().profiles["local"] == local
+
     configured = AppConfig(chat_backend="codex",
-                           profiles={"anthropic": ProviderConfig(api_key="example")})
+                           profiles={"anthropic": ProviderConfig(api_key="example")},
+                           active_profile="anthropic")
     save_config(configured)
-    assert load_config().active_profile == "anthropic"
+    assert load_config().active_profile == ""
+    assert load_config().profiles["anthropic"].api_key == "example"
     configured.chat_backend = "provider"
     save_config(configured)
-    assert load_config().chat_backend == "provider"
+    restored = load_config()
+    assert restored.chat_backend == "provider"
+    assert restored.active_profile == "anthropic"
 
 
-def test_unconfigured_codex_api_selection_returns_to_subscription(tmp_config_dir):
-    from freecad_ai.config import load_config, save_config
+def test_old_codex_api_credentials_migrate_to_openai(tmp_config_dir):
+    from freecad_ai.config import load_config, save_config, ProviderConfig
 
     save_config(AppConfig(chat_backend="codex_api"))
     assert load_config().chat_backend == "codex"
-    save_config(AppConfig(chat_backend="codex_api", codex_api_key="example"))
-    assert load_config().chat_backend == "codex_api"
+
+    save_config(AppConfig(chat_backend="codex_api", codex_api_key="example",
+                          codex_api_model="gpt-5", codex_api_reasoning_effort="high"))
+    cfg = load_config()
+    assert cfg.chat_backend == "provider"
+    assert cfg.active_profile == "openai"
+    assert cfg.profiles["openai"].api_key == "example"
+    assert cfg.profiles["openai"].model == "gpt-5"
+    assert cfg.profiles["openai"].thinking == "high"
+    assert cfg.codex_api_key == ""
+    assert load_config().active_profile == "openai"
+
+    gateway = ProviderConfig(name="openai", base_url="https://example.invalid/v1",
+                             model="custom")
+    save_config(AppConfig(chat_backend="codex", codex_api_key="example",
+                          profiles={"openai": gateway}))
+    cfg = load_config()
+    assert cfg.chat_backend == "codex"
+    assert cfg.active_profile == ""
+    assert cfg.profiles["openai"] == gateway
+    assert cfg.profiles["OpenAI 2"].api_key == "example"
+    assert cfg.profiles["OpenAI 2"].base_url == "https://api.openai.com/v1"
+    assert cfg.codex_api_key == ""
+    assert load_config().profiles == cfg.profiles
+
+
+def test_old_codex_key_reuses_existing_official_openai_profile(tmp_config_dir):
+    from freecad_ai.config import load_config, save_config, ProviderConfig
+
+    profile = ProviderConfig.from_preset("openai")
+    profile.model = "custom-api-model"
+    profile.params = {"temperature": 0.7}
+    save_config(AppConfig(chat_backend="codex", codex_api_key="example",
+                          profiles={"openai": profile}))
+    cfg = load_config()
+    assert cfg.profiles["openai"].model == "custom-api-model"
+    assert cfg.profiles["openai"].params == {"temperature": 0.7}
+    assert cfg.profiles["openai"].api_key == "example"
+    assert "OpenAI 2" not in cfg.profiles
+    assert cfg.active_profile == ""
+    assert cfg.chat_backend == "codex"

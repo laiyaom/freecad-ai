@@ -2002,8 +2002,6 @@ class ChatDockWidget(QDockWidget):
         combo.blockSignals(True)
         combo.clear()
         combo.addItem("Codex · Subscription", "codex")
-        if cfg.codex_api_key:
-            combo.addItem("Codex · API Key", "codex_api")
         for label, profile in cfg.profiles.items():
             title = label if label == profile.name else f"{label} ({profile.name})"
             combo.addItem(f"API · {title}", "provider:" + label)
@@ -2040,6 +2038,7 @@ class ChatDockWidget(QDockWidget):
             cfg.active_profile = selection[len("provider:"):]
         else:
             cfg.chat_backend = selection
+            cfg.active_profile = ""
         save_current_config()
         notify_config_changed()
 
@@ -2047,9 +2046,6 @@ class ChatDockWidget(QDockWidget):
         cfg = get_config()
         key = self._codex_key(cfg)
         if key is None or self._codex_models_worker is not None:
-            return
-        if cfg.chat_backend == "codex_api" and not cfg.codex_api_key:
-            self.codex_model_combo.setToolTip("Configure the Codex API key in Settings → API Providers.")
             return
         self._codex_refresh_btn.setEnabled(False)
         self._codex_refresh_btn.setText("…")

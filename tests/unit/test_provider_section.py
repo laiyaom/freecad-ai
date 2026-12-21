@@ -707,7 +707,7 @@ def test_subscription_can_add_and_remove_its_first_api_profile(section):
 
     section._on_profile_add()
     label = section.current_label()
-    assert section.active_label() == label
+    assert section.active_label() == ""
     assert section.current_provider_name() == "custom"
     assert section.model_edit.text() == ""
     assert not section._profile_details.isHidden()
@@ -722,3 +722,22 @@ def test_subscription_can_add_and_remove_its_first_api_profile(section):
     assert cfg.active_profile == ""
     assert cfg.chat_backend == "codex"
     assert section._profile_details.isHidden()
+
+
+def test_browsing_api_preset_does_not_select_it_for_chat(section):
+    cfg = AppConfig(chat_backend="codex", profiles={
+        "openai": ProviderConfig.from_preset("openai"),
+        "anthropic": ProviderConfig.from_preset("anthropic"),
+    })
+    section.load(cfg)
+    assert section.profile_combo.currentIndex() == -1
+    assert not section.profile_active_check.isChecked()
+    section.profile_combo.setCurrentIndex(section.profile_combo.findData("openai"))
+    section.apply_to(cfg)
+    assert cfg.chat_backend == "codex"
+    assert cfg.active_profile == ""
+
+    section.profile_active_check.setChecked(True)
+    section.apply_to(cfg)
+    assert cfg.chat_backend == "provider"
+    assert cfg.active_profile == "openai"

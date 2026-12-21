@@ -128,7 +128,8 @@ class TestMigrateEnvToken:
 
     def test_current_list_is_not_rewritten(self, staged, monkeypatch):
         staged.write_text(json.dumps(
-            {"mcp_agent_recipes": list(DEFAULT_AGENT_RECIPES)}))
+            {"mcp_agent_recipes": list(DEFAULT_AGENT_RECIPES),
+             "api_presets_initialized": True}))
         saves = []
         monkeypatch.setattr(config_mod, "save_config", saves.append)
         config_mod.load_config()

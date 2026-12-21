@@ -6,6 +6,10 @@ The chat settings present connection and behavior pages as tabs.
 
 from .compat import QtCore, QtWidgets
 from ..i18n import translate
+from ..config import get_config, is_untouched_preset, notify_config_changed, save_current_config
+from .provider_section import ProviderSection
+from .settings_pages import BehaviorPage, McpPage, ProviderPage, ToolsPage
+from .settings_pages.codex_page import CodexPage
 
 QDialog = QtWidgets.QDialog
 QVBoxLayout = QtWidgets.QVBoxLayout
@@ -13,11 +17,6 @@ QHBoxLayout = QtWidgets.QHBoxLayout
 QPushButton = QtWidgets.QPushButton
 
 QMessageBox = QtWidgets.QMessageBox
-
-from ..config import get_config, notify_config_changed, save_current_config
-from .provider_section import ProviderSection
-from .settings_pages import BehaviorPage, McpPage, ProviderPage, ToolsPage
-from .settings_pages.codex_page import CodexPage
 
 
 class SettingsDialog(QDialog):
@@ -75,7 +74,7 @@ class SettingsDialog(QDialog):
         self.codex_page = CodexPage() if tabbed else None
         self.provider_page = None
         if not codex_only:
-            self.provider_page = ProviderPage(include_codex_api=tabbed)
+            self.provider_page = ProviderPage()
             self.provider_section = self.provider_page.section
             self.provider_page.busyChanged.connect(
                 lambda busy: (self.save_btn.setEnabled(not busy),
@@ -183,7 +182,8 @@ class SettingsDialog(QDialog):
         """
         return sorted(
             label for label, prof in profiles.items()
-            if not (getattr(prof, "base_url", "") or "").strip())
+            if not is_untouched_preset(label, prof)
+            and not (getattr(prof, "base_url", "") or "").strip())
 
     def _confirm_incomplete_profiles(self, profiles) -> bool:
         """Ask before saving a profile that cannot work. True to proceed.
