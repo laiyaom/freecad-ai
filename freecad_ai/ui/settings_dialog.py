@@ -62,8 +62,6 @@ class SettingsDialog(QDialog):
         OK has already folded it into its own save, so this writes only
         when nothing else did.
         """
-        if getattr(self, "codex_page", None) is not None:
-            self.codex_page.stop_refresh()
         if self._remember_size():
             save_current_config()
         super().done(result)
@@ -98,7 +96,8 @@ class SettingsDialog(QDialog):
                 (self.mcp_page, "MCP Servers"),
             ):
                 if page is not None:
-                    tabs.addTab(self._scroll_pages([page], compact=True),
+                    extra = self.behavior_page.api_groups if page is self.provider_page else ()
+                    tabs.addTab(self._scroll_pages([page, *extra], compact=True),
                                 translate("SettingsDialog", title))
             if tabbed and get_config().chat_backend == "provider" and self.provider_page is not None:
                 tabs.setCurrentIndex(1)

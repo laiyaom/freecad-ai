@@ -154,6 +154,8 @@ class BehaviorPage(SettingsPage):
             "FreeCAD AI workbench."))
         behavior_layout.addWidget(self.keep_dock_check)
 
+        api_group = QGroupBox(translate("SettingsDialog", "API Provider Behavior"))
+        api_layout = QVBoxLayout(api_group)
         # Thinking mode
         thinking_layout = QHBoxLayout()
         thinking_label = QLabel(translate("SettingsDialog", "Thinking (default for profiles):"))
@@ -172,7 +174,7 @@ class BehaviorPage(SettingsPage):
         )
         thinking_layout.addWidget(self.thinking_combo)
         thinking_layout.addStretch()
-        behavior_layout.addLayout(thinking_layout)
+        api_layout.addLayout(thinking_layout)
 
         # Strip thinking history
         self.strip_thinking_check = QCheckBox(
@@ -189,7 +191,7 @@ class BehaviorPage(SettingsPage):
         self.strip_thinking_check.setTristate(True)
         self.strip_thinking_check.stateChanged.connect(
             self._on_strip_thinking_changed)
-        behavior_layout.addWidget(self.strip_thinking_check)
+        api_layout.addWidget(self.strip_thinking_check)
 
         # Keeping reasoning in history is a reply-quality setting, not a
         # caching one, which is why it sits here and ships ticked.
@@ -210,7 +212,7 @@ class BehaviorPage(SettingsPage):
                       "unaffected -- \"Strip thinking from conversation\n"
                       "history\" above still applies.")
         )
-        behavior_layout.addWidget(self.preserve_reasoning_check)
+        api_layout.addWidget(self.preserve_reasoning_check)
 
         # Prompt caching (#47). Both default off, so an existing install
         # behaves exactly as it did before the upgrade.
@@ -232,7 +234,7 @@ class BehaviorPage(SettingsPage):
                       "different place, so its replies may differ. That is why\n"
                       "this is off by default.")
         )
-        behavior_layout.addWidget(self.prompt_cache_check)
+        api_layout.addWidget(self.prompt_cache_check)
 
         self.log_usage_check = QCheckBox(
             translate("SettingsDialog", "Log token usage to the Report view")
@@ -248,7 +250,7 @@ class BehaviorPage(SettingsPage):
                       "request asking for the counts, which a few unusual\n"
                       "endpoints may reject.")
         )
-        behavior_layout.addWidget(self.log_usage_check)
+        api_layout.addWidget(self.log_usage_check)
 
         # Viewport capture settings
         self.viewport_capture_combo = QComboBox()
@@ -300,8 +302,11 @@ class BehaviorPage(SettingsPage):
 
         behavior_group.setLayout(behavior_layout)
         layout.addWidget(behavior_group)
-        if compact and not codex_only:
-            layout.addWidget(limits_group)
+        # The tabbed dialog places these controls under API Providers.
+        self.api_groups = (api_group, limits_group)
+        if not compact or codex_only:
+            layout.addWidget(api_group)
+            api_group.setVisible(not codex_only)
 
         # Saved files: retention rules applied on the next save of each kind
         # (config.prune_oldest_files). 0 disables a rule, which is the

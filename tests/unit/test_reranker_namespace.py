@@ -212,3 +212,13 @@ class TestTestRerankerProbeMatchesCreateClient:
 
         client = create_client(cfg, "rerank")
         assert captured["api_key"] == client.api_key == "vendor-wide-key"
+
+
+def test_subscription_does_not_implicitly_call_an_api_for_ranking():
+    cfg = _cfg_for_call_site()
+    cfg.chat_backend = "codex"
+    cfg.utility_profiles.clear()
+    with mock.patch("freecad_ai.llm.client.create_client") as create:
+        result = _run_reranker(cfg, [("measure", "measure length")], "measure")
+    create.assert_not_called()
+    assert result == ["measure"]

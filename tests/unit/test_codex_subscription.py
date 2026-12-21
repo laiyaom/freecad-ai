@@ -47,6 +47,7 @@ def test_effort_picker_follows_model_catalog(monkeypatch):
     monkeypatch.setattr(chat_widget, "get_config", lambda: cfg)
     monkeypatch.setattr(chat_widget, "save_current_config", Mock())
     dock = SimpleNamespace(
+        conversation=SimpleNamespace(codex_selection=None),
         codex_effort_combo=QtWidgets.QComboBox(),
         _turn_open=False,
         _codex_configured_model="",
@@ -65,7 +66,9 @@ def test_effort_picker_follows_model_catalog(monkeypatch):
     assert [combo.itemData(i) for i in range(combo.count())] == ["", "low", "high"]
     cfg.codex_model = "second"
     sync(dock)
-    assert combo.currentData() == cfg.codex_reasoning_effort == ""
+    assert combo.currentData() == ""
+    assert cfg.codex_reasoning_effort == "high"
+    dock.conversation.codex_selection = None
     assert combo.itemText(0) == "Default"
     assert [combo.itemData(i) for i in range(combo.count())] == ["", "medium"]
     cfg.codex_model = ""
@@ -126,6 +129,8 @@ def test_subscription_resumes_only_unsent_messages_and_reports_compaction():
     server._request = Mock(return_value={"thread": {"id": "t"}, "model": "chosen"})
     server._send = Mock()
     server._receive = Mock(side_effect=[
+        {"method": "thread/tokenUsage/updated", "params": {"threadId": "t",
+            "tokenUsage": {"last": {"totalTokens": 123}}}},
         {"method": "thread/compacted", "params": {"threadId": "t"}},
         {"method": "item/completed", "params": {"threadId": "t",
                                                  "item": {"type": "contextCompaction"}}},
@@ -145,6 +150,7 @@ def test_subscription_resumes_only_unsent_messages_and_reports_compaction():
     assert server._send.call_args.args[0]["params"]["input"] == [
         {"type": "text", "text": "[user]"}, {"type": "text", "text": "Follow-up"}]
     on_compacted.assert_called_once_with()
+    assert server.token_usage["last"]["totalTokens"] == 123
 
 
 def test_subscription_recovers_missing_native_thread_with_local_history():
@@ -212,6 +218,7 @@ def test_worker_sends_only_messages_after_native_checkpoint(monkeypatch):
         _on_codex_text=Mock(), _on_codex_tool=Mock(), _emit=Mock(), fallback_note=Mock(),
         response_finished=Mock(), error_occurred=Mock(), _full_response="")
     _CodexWorker.run(worker)
+    assert "Earlier" in server.turn.call_args.args[1][0]["content"]
     kwargs = server.turn.call_args.kwargs
     assert kwargs["thread_id"] == worker.completed_thread_id == "native-thread"
     assert kwargs["new_messages"] == [{"role": "user", "content": "Follow-up"}]
@@ -399,3 +406,33 @@ def test_old_codex_key_reuses_existing_official_openai_profile(tmp_config_dir):
     assert "OpenAI 2" not in cfg.profiles
     assert cfg.active_profile == ""
     assert cfg.chat_backend == "codex"
+
+
+def test_unlisted_model_preserves_effort():
+    from freecad_ai.ui.compat import QtWidgets
+    from freecad_ai.ui.codex_models import fill_effort_combo
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    combo = QtWidgets.QComboBox()
+    assert fill_effort_combo(combo, [{"model": "old"}], "", "new", "high") == "high"
+
+
+def test_catalog_shares_inflight_and_cached_requests(monkeypatch):
+    from freecad_ai.ui.compat import QtWidgets
+    from freecad_ai.ui.codex_models import SubscriptionCatalog, CodexModelsWorker
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    catalog = SubscriptionCatalog(app)
+    start = Mock()
+    monkeypatch.setattr(CodexModelsWorker, "start", start)
+    catalog.refresh()
+    catalog.refresh(force=True)
+    catalog.worker.models_ready.emit([{"model": "first"}], "first", "Plus")
+    catalog.worker.finished.emit()
+    catalog.refresh()
+    start.assert_called_once()
+    assert catalog.status == "Connected · Plus"
+    catalog.refresh(force=True)
+    catalog.worker.error_occurred.emit("Sign in")
+    catalog.worker.finished.emit()
+    assert catalog.models is None and "Sign in" in catalog.status

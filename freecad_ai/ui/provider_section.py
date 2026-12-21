@@ -344,6 +344,8 @@ class ProviderSection(QWidget):
         cfg.active_profile = self._active_profile
         if self._active_profile:
             cfg.chat_backend = "provider"
+        elif cfg.chat_backend == "provider":
+            cfg.chat_backend = "none"
         cfg.utility_profiles = self._collect_utility_profiles(
             self._utility_profiles)
         cfg.fallback_profiles = list(self._fallback_profiles)
@@ -475,8 +477,8 @@ class ProviderSection(QWidget):
             raise ValueError("At least one profile is required")
         del self._profiles[label]
         if self._active_profile == label:
-            self._active_profile = ("" if getattr(self, "_allow_empty_profiles", False)
-                                    else next(iter(self._profiles), ""))
+            self._active_profile = ""
+            self._allow_empty_profiles = True
         for utility, mapped in list(self._utility_profiles.items()):
             if mapped == label:
                 self._utility_profiles[utility] = ""

@@ -113,6 +113,7 @@ class CodexAppServer:
                 if api_key is not None:
                     raise RuntimeError("Codex API key authentication failed.")
                 raise RuntimeError("Codex is not signed in with ChatGPT. Run 'codex login' and choose ChatGPT sign-in.")
+            self.account = account
             return self
         except BaseException:
             self.__exit__(None, None, None)
@@ -280,6 +281,8 @@ class CodexAppServer:
                 }})
             elif method and "id" in message:
                 self._reject(message)
+            elif method == "thread/tokenUsage/updated" and params.get("threadId") == thread:
+                self.token_usage = params.get("tokenUsage") or {}
             elif method == "item/agentMessage/delta" and params.get("threadId") == thread:
                 on_text(params["delta"])
             elif (params.get("threadId") == thread and

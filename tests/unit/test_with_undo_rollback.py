@@ -228,3 +228,16 @@ def test_undo_mode_restored_after_success(use_doc):
     doc = use_doc(FakeDoc(undo_mode=0))
     ft._with_undo("Box", _adds(FakeObj("Box")))
     assert doc.UndoMode == 0
+
+
+def test_rollback_failure_does_not_claim_success(use_doc):
+    doc = use_doc(FakeDoc(on_recompute=_breaks("Box", "Invalid size")))
+
+    def failed_abort():
+        raise RuntimeError("Transaction closed")
+
+    doc.abortTransaction = failed_abort
+    result = ft._with_undo("Box", _adds(FakeObj("Box")))
+    assert not result.success
+    assert "Rollback failed: Transaction closed" in result.error
+    assert "undone" not in result.error

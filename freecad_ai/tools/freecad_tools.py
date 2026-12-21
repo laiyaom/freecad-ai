@@ -80,32 +80,33 @@ def _with_undo(label: str, func):
 
 
 def _run_step(doc, label, func, before, excused):
-    def rollback():
+    def rollback(result, *, explain=False):
         try:
             doc.abortTransaction()
             doc.recompute()
-        except Exception:
-            pass
+        except Exception as exc:
+            result.error += f"\nRollback failed: {exc}"
+        else:
+            if explain:
+                result.error += "\nThis step's changes were undone."
+        return result
 
     doc.openTransaction(label)
     try:
         result = func(doc)
         doc.recompute()
     except Exception as e:
-        rollback()
-        return ToolResult(success=False, output="", error=str(e))
+        return rollback(ToolResult(success=False, output="", error=str(e)))
     if getattr(result, "success", True) is False:
-        rollback()
-        return result
+        return rollback(result)
 
     broken = [o for o in doc.Objects
               if o.Name not in excused and _state_has(o, "Invalid")]
     created = [o for o in broken if o.Name not in before and not _constraint_problem(o)]
     if created:
         lines = [f"{o.Label} is invalid: {_status_reason(o)}" for o in created]
-        rollback()
-        lines.append("This step's changes were undone.")
-        return ToolResult(success=False, output="", error="\n".join(lines))
+        return rollback(ToolResult(success=False, output="", error="\n".join(lines)),
+                        explain=True)
     doc.commitTransaction()
     existing = [o for o in broken if o.Name in before]
     if existing and hasattr(result, "output"):

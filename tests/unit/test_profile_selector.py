@@ -47,7 +47,7 @@ class _FakeSelf:
     reassigns it rebinds the fake's own attribute, not anything on ``cfg``,
     so callers that care about the new active profile must read
     ``fake._active_profile`` — see TestRenameCascade.test_active_profile_follows
-    and TestDelete.test_deleting_the_active_profile_moves_the_pointer.
+    and TestDelete.test_deleting_the_active_profile_clears_the_pointer.
     """
 
     def __init__(self, cfg):
@@ -139,11 +139,11 @@ class TestDelete:
         with pytest.raises(ValueError):
             ProviderSection._delete_profile(_FakeSelf(cfg), "cloud")
 
-    def test_deleting_the_active_profile_moves_the_pointer(self):
+    def test_deleting_the_active_profile_clears_the_pointer(self):
         cfg = _cfg()
         fake = _FakeSelf(cfg)
         ProviderSection._delete_profile(fake, "cloud")
-        assert fake._active_profile == "local"
+        assert fake._active_profile == ""
 
     def test_utilities_pointing_at_it_fall_back_to_inherit(self):
         """Leaving a dangling name would work — the resolver tolerates it —

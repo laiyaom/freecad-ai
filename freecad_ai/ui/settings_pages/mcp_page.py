@@ -436,7 +436,9 @@ class McpPage(SettingsPage):
         for entry in self._mcp_configs:
             item = QListWidgetItem(self._mcp_list_label(entry))
             if self._compact:
-                item.setToolTip(item.text())
+                from ...mcp.manager import get_mcp_manager
+                tools = get_mcp_manager().available_tools(entry.get("name", ""))
+                item.setToolTip("\n".join(tools) if tools and entry.get("enabled", True) else item.text())
             self.mcp_list.addItem(item)
         self.mcp_server_host_edit.setText(cfg.mcp_server_host)
         self.mcp_server_port_edit.setText(str(cfg.mcp_server_port))
@@ -465,9 +467,13 @@ class McpPage(SettingsPage):
     @staticmethod
     def _mcp_list_label(entry: dict) -> str:
         """Build display label for an MCP server entry."""
+        from ...mcp.manager import get_mcp_manager
         tags = []
         if not entry.get("enabled", True):
             tags.append("disabled")
+        else:
+            tools = get_mcp_manager().available_tools(entry.get("name", ""))
+            tags.append("disconnected" if tools is None else f"connected · {len(tools)} tools")
         if entry.get("deferred", True):
             tags.append("deferred")
         timeout = int(entry.get("timeout", 600))

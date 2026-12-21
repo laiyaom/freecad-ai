@@ -96,6 +96,41 @@ def test_subscription_defaults_refresh_the_active_chat_picker(monkeypatch, tmp_c
         notify_config_changed()
         assert dock.codex_model_combo.currentData() == "second"
         assert dock.codex_effort_combo.currentData() == "medium"
+        dock.codex_model_combo.setCurrentIndex(dock.codex_model_combo.findData("first"))
+        dock.codex_effort_combo.setCurrentIndex(dock.codex_effort_combo.findData("high"))
+        assert (cfg.codex_model, cfg.codex_reasoning_effort) == ("second", "medium")
+        chat = dock.conversation
+        chat.add_user_message("Test")
+        chat.save()
+        assert chat.fork_for_turn().codex_selection == ("first", "high")
+        assert chat.load(chat.conversation_id).codex_selection == ("first", "high")
+        dock._new_chat()
+        assert dock.codex_model_combo.currentData() == "second"
+        assert dock.codex_effort_combo.currentData() == "medium"
+    finally:
+        dock.close()
+        dock.deleteLater()
+        app.processEvents()
+
+
+def test_stop_during_compaction_prevents_followup(monkeypatch, tmp_config_dir):
+    from unittest.mock import Mock
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    monkeypatch.setattr(chat_widget.ChatDockWidget, "_refresh_codex_models", lambda self: None)
+    dock = chat_widget.ChatDockWidget()
+    try:
+        worker = chat_widget._CompactionWorker("history", parent=dock)
+        dock._compaction_worker = worker
+        worker.summary = "late summary"
+        worker.finished.connect(dock._on_compaction_finished)
+        dock._continue_send = Mock()
+        dock._set_loading(True)
+        dock._send_message()
+        worker.finished.emit()
+        assert not dock._detached_workers
+        assert not dock._progress_timer.isActive()
+        dock._continue_send.assert_not_called()
     finally:
         dock.close()
         dock.deleteLater()

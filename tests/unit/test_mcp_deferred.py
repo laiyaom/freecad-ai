@@ -420,3 +420,20 @@ class TestMCPManagerDeferred:
                 pass
             if mock_init.called:
                 assert mock_init.call_args[1].get("deferred") is True
+
+
+def test_reconnect_disconnected_client_and_report_available_tools():
+    from types import SimpleNamespace
+
+    manager = MCPManager()
+    manager._clients["test"] = SimpleNamespace(is_connected=False)
+    assert manager.available_tools("test") is None
+    with patch("freecad_ai.mcp.manager.MCPClient") as factory:
+        client = factory.return_value
+        client.is_connected = True
+        client.tools = [SimpleNamespace(name="measure")]
+        config = [{"name": "test", "command": "echo", "args": []}]
+        manager.connect_all(config)
+        manager.connect_all(config)
+        client.connect.assert_called_once()
+        assert manager.available_tools("test") == ["measure"]

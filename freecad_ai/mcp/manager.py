@@ -44,8 +44,8 @@ class MCPManager:
             name = cfg.get("name", "")
             if not name:
                 continue
-            if name in self._clients:
-                continue  # already connected
+            if name in self._clients and self._clients[name].is_connected:
+                continue
 
             deferred = cfg.get("deferred", True)
             if only_deferred is not None and deferred != only_deferred:
@@ -60,6 +60,13 @@ class MCPManager:
                 self._clients[name] = client
             except Exception as e:
                 logger.error("Failed to connect MCP server '%s': %s", name, e)
+
+    def available_tools(self, name):
+        """Return registered names, or None for a disconnected server."""
+        client = self._clients.get(name)
+        if client is None or not client.is_connected:
+            return None
+        return [tool.name for tool in client.tools]
 
     def disconnect_all(self):
         """Disconnect all MCP clients."""

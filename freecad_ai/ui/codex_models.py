@@ -1,10 +1,10 @@
 """Shared model catalog and selectors for ChatGPT subscription access."""
 
-from .compat import QtCore
+from .compat import QtCore, QtWidgets
 
 
 class CodexModelsWorker(QtCore.QThread):
-    models_ready = QtCore.Signal(object, str)
+    models_ready = QtCore.Signal(object, str, str)
     error_occurred = QtCore.Signal(str)
 
     def __init__(self, parent, key):
@@ -15,13 +15,71 @@ class CodexModelsWorker(QtCore.QThread):
         from ..llm.codex_subscription import CodexAppServer, CodexInterrupted
         try:
             with CodexAppServer(self.isInterruptionRequested, api_key=self.key[1]) as server:
+                account = server.account
+                identity = " · ".join(str(v) for v in (
+                    account.get("email"), account.get("planType")) if v)
                 models = server.list_models()
                 configured_model = server.configured_model()
-            self.models_ready.emit(models, configured_model)
+            self.models_ready.emit(models, configured_model, identity)
         except CodexInterrupted:
             pass
         except Exception as e:
             self.error_occurred.emit(str(e))
+
+
+class SubscriptionCatalog(QtCore.QObject):
+    """One account query at a time, shared by both settings hosts and chat."""
+
+    changed = QtCore.Signal()
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.worker = None
+        self.models = None
+        self.configured_model = ""
+        self.status = ""
+        app.aboutToQuit.connect(self.stop)
+
+    def refresh(self, force=False):
+        if self.worker or (self.models is not None and not force):
+            return
+        self.worker = CodexModelsWorker(self, ("codex", None))
+        self.worker.models_ready.connect(self._ready)
+        self.worker.error_occurred.connect(self._failed)
+        self.worker.finished.connect(self._finished)
+        self.status = "Checking ChatGPT connection…"
+        self.changed.emit()
+        self.worker.start()
+
+    @QtCore.Slot(object, str, str)
+    def _ready(self, models, configured_model, identity):
+        self.models = models
+        self.configured_model = configured_model
+        self.status = "Connected" + (f" · {identity}" if identity else "")
+
+    @QtCore.Slot(str)
+    def _failed(self, message):
+        self.status = f"Connection check failed: {message}"
+        self.models = None
+        self.configured_model = ""
+
+    @QtCore.Slot()
+    def _finished(self):
+        self.worker.deleteLater()
+        self.worker = None
+        self.changed.emit()
+
+    def stop(self):
+        if self.worker:
+            self.worker.requestInterruption()
+            self.worker.wait()
+
+
+def subscription_catalog():
+    app = QtWidgets.QApplication.instance()
+    if not hasattr(app, "_freecad_ai_catalog"):
+        app._freecad_ai_catalog = SubscriptionCatalog(app)
+    return app._freecad_ai_catalog
 
 
 def fill_model_combo(combo, models, selected):
@@ -59,7 +117,7 @@ def fill_effort_combo(combo, models, configured_model, selected_model, selected)
                 combo.addItem(effort, effort)
                 combo.setItemData(combo.count() - 1, option.get("description", ""),
                                   QtCore.Qt.ToolTipRole)
-        elif models is None and selected:
+        elif selected:
             combo.addItem(selected, selected)
         combo.setCurrentIndex(max(0, combo.findData(selected)))
     finally:

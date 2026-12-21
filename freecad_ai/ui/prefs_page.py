@@ -87,11 +87,11 @@ class _PrefsPageBase:
 
 
 class FreeCADAICodexPrefs(_PrefsPageBase):
-    _TITLE = QT_TRANSLATE_NOOP("SettingsDialog", "Codex")
+    _TITLE = QT_TRANSLATE_NOOP("SettingsDialog", "Subscription")
 
     def _make_page(self):
-        from .settings_pages.codex_page import CodexPage
-        return CodexPage()
+        from .settings_pages.codex_page import SubscriptionPage
+        return SubscriptionPage()
 
 
 class FreeCADAIProviderPrefs(_PrefsPageBase):

@@ -41,6 +41,7 @@ class Conversation:
     created_at: float = 0.0
     model: str = ""
     codex_session: CodexSession | None = None
+    codex_selection: tuple[str, str] | None = None
 
     def __post_init__(self):
         if not self.conversation_id:
@@ -294,7 +295,8 @@ class Conversation:
         return Conversation(messages=list(self.messages),
                             conversation_id=self.conversation_id,
                             created_at=self.created_at, model=self.model,
-                            codex_session=self.codex_session)
+                            codex_session=self.codex_session,
+                            codex_selection=self.codex_selection)
 
     def has_images(self, start_index: int = 0) -> bool:
         """Whether any message from start_index on carries an image block."""
@@ -487,6 +489,7 @@ class Conversation:
         """Clear all messages."""
         self.messages.clear()
         self.codex_session = None
+        self.codex_selection = None
 
     def estimated_tokens(self) -> int:
         """Rough token estimate (chars / 4)."""
@@ -560,6 +563,8 @@ class Conversation:
             "model": self.model,
             "messages": self.messages,
         }
+        if self.codex_selection is not None:
+            data["codex_selection"] = self.codex_selection
         if self.codex_session is not None:
             data["codex_session"] = {
                 "thread_id": self.codex_session.thread_id,
@@ -593,6 +598,10 @@ class Conversation:
         with open(path, "r") as f:
             data = json.load(f)
         messages = data.get("messages", [])
+        selection = data.get("codex_selection")
+        if not (isinstance(selection, list) and len(selection) == 2
+                and all(isinstance(v, str) for v in selection)):
+            selection = None
         checkpoint = data.get("codex_session")
         session = None
         if isinstance(checkpoint, dict):
@@ -609,6 +618,7 @@ class Conversation:
             created_at=data.get("created_at", 0),
             model=data.get("model", ""),
             codex_session=session,
+            codex_selection=tuple(selection) if selection else None,
         )
 
     @staticmethod

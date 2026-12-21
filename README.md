@@ -2,7 +2,7 @@
 
 > **Alpha software** — this project is in early development. Expect rough edges, breaking changes, and the occasional FreeCAD crash from LLM-generated code. Use with caution and save your work frequently.
 
-An AI-powered assistant workbench for FreeCAD that generates and executes Python code to create 3D models from natural language descriptions. This fork supports Codex with a ChatGPT subscription or an OpenAI API key, alongside configurable API provider profiles.
+An AI-powered assistant workbench for FreeCAD that generates and executes Python code to create 3D models from natural language descriptions. This fork supports Codex with a ChatGPT subscription and configurable API provider profiles including OpenAI.
 
 ## Features
 
@@ -24,7 +24,7 @@ An AI-powered assistant workbench for FreeCAD that generates and executes Python
 ## Requirements
 
 - FreeCAD 1.0+ (integration tests pass on 1.0.1, 1.0.2, 1.1.1, 1.1.4 and the 26.3 release candidate; day-to-day GUI use on 1.1.x, Linux)
-- For Codex: Codex CLI and either a ChatGPT subscription that includes Codex or an OpenAI API key. Other providers use their own API configuration.
+- For Codex: Codex CLI and a ChatGPT subscription that includes Codex. Other providers use their own API configuration.
 
 ## Installation
 
@@ -67,14 +67,14 @@ Restart FreeCAD. The **FreeCAD AI** workbench will appear in the workbench selec
 
 There are two ways to configure FreeCAD AI:
 
-- **Edit → Preferences → FreeCAD AI** has five pages (Codex, Provider, Behavior, Tools, MCP) showing the same settings as the workbench's Settings dialog; both write `config.json` directly.
+- **Edit → Preferences → FreeCAD AI** has five pages (Subscription, Provider, Behavior, Tools, MCP) showing the same settings as the workbench's Settings dialog; both write `config.json` directly.
 - **Settings** (at the bottom of the chat panel) — the same settings in a tabbed window.
 
 Both UIs edit the same file, `<FreeCADAI dir>/config.json`; FreeCAD's own parameter store (`user.cfg`) holds no FreeCAD AI settings.
 
 ### Choose a chat connection
 
-The chat dock defaults to **Codex · Subscription** on a fresh installation. API provider presets are available in the connection picker and in Settings → API Providers, with no API profile selected by default. Enable or disable ChatGPT under Settings → Subscription and choose its default model and reasoning effort. The available models and effort levels are loaded from the signed-in ChatGPT account; the chat panel shares these saved selections.
+The chat dock defaults to **Codex · Subscription** on a fresh installation. API provider presets are available in the connection picker and in Settings → API Providers, with no API profile selected by default. Enable or disable ChatGPT under Settings → Subscription and choose its default model and reasoning effort. The available models and effort levels are loaded from the signed-in ChatGPT account; new chats inherit the saved defaults. Changes in the chat panel stay with that conversation. Refresh checks the account and reloads the shared catalog.
 
 1. Install [Codex CLI](https://learn.chatgpt.com/docs/cli). Sign in using `codex login` with your ChatGPT account. To use OpenAI API instead, select the OpenAI profile in Settings → API Providers and configure your API key.
 2. Select the **FreeCAD AI** workbench to open the chat dock. Enable **Keep chat panel open when switching workbenches** in Settings to also restore it when FreeCAD starts.
@@ -83,7 +83,9 @@ The chat dock defaults to **Codex · Subscription** on a fresh installation. API
 
 The subscription integration uses the [Codex App Server](https://learn.chatgpt.com/docs/app-server) over stdio. Codex usage uses your subscription plan; OpenAI API usage is billed by the API.
 
-In Subscription mode, each FreeCAD chat keeps its native Codex thread. Codex automatically compacts its context according to its model and configuration. The conversation is saved after each completed turn; use **Load** in the chat dock to continue it after restarting FreeCAD. Only new messages are sent to a resumed thread, and the full local transcript remains available. If a saved Codex thread is missing or its registered tools change, the plugin starts a new thread using recent local history. An interrupted turn that may have changed the native history is also recovered from local history to avoid replaying the same turn in an inconsistent thread.
+In Subscription mode, each FreeCAD chat keeps its native Codex thread. Codex automatically compacts its context according to its model and configuration. The conversation is saved after each completed turn; use **Load** in the chat dock to continue it after restarting FreeCAD. Only new messages are sent to a resumed thread, and the full local transcript remains available. If a saved Codex thread is missing or its registered tools change, the plugin starts a new thread using recent local history and bounded excerpts from earlier messages. An interrupted turn that may have changed the native history is also recovered from local history to avoid replaying the same turn in an inconsistent thread.
+
+Subscription tool ranking suggests preferred tools for each turn while preserving the native thread’s registered tool set. The status line shows elapsed time and tool activity, then native token counts when available or a labeled local estimate.
 
 For other providers, select a preset profile or create a new profile in **Settings → API Providers**, configure its base URL, API key and model, test the connection, then select that profile from the chat connection picker. The integration has been tested with Codex CLI 0.169.0 and the ChatGPT desktop bundle on FreeCAD 26.3 on macOS.
 

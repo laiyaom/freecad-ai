@@ -38,6 +38,7 @@ def qapp():
 @pytest.fixture
 def cfg(tmp_config_dir):
     c = config_mod.get_config()
+    c.chat_backend = "provider"
     c.profiles = {
         "cloud": ProviderConfig(name="anthropic", model="m-cloud"),
         "local": ProviderConfig(name="ollama", model="m-local",
@@ -71,7 +72,7 @@ def _disk():
         return f.read()
 
 
-ALL = ["FreeCADAIProviderPrefs", "FreeCADAIBehaviorPrefs",
+ALL = ["FreeCADAICodexPrefs", "FreeCADAIProviderPrefs", "FreeCADAIBehaviorPrefs",
        "FreeCADAIToolsPrefs", "FreeCADAIMcpPrefs"]
 
 
@@ -91,13 +92,13 @@ def _ok(pages):
         pages[name].saveSettings()
 
 
-def test_four_distinct_class_names():
-    assert len({getattr(pp, n).__name__ for n in ALL}) == 4
+def test_five_distinct_class_names():
+    assert len({getattr(pp, n).__name__ for n in ALL}) == 5
 
 
 def test_titles(pages):
     assert [pages[n].form.windowTitle() for n in ALL] == \
-        ["Provider", "Behavior", "Tools", "MCP"]
+        ["Subscription", "Provider", "Behavior", "Tools", "MCP"]
 
 
 def test_untouched_ok_writes_nothing(pages, notified):

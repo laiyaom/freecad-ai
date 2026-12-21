@@ -205,8 +205,12 @@ def _find_freecad_cmd() -> str:
         import FreeCAD as _App
         home = _App.getHomePath()
         if home:
+            bin_dir = os.path.join(home, "bin")
+            entries = set(os.listdir(bin_dir))
             for name in ("freecadcmd", "FreeCADCmd", "freecadcmd.exe", "FreeCADCmd.exe"):
-                candidate = os.path.join(home, "bin", name)
+                if name not in entries:
+                    continue
+                candidate = os.path.join(bin_dir, name)
                 if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                     return candidate
     except Exception:
@@ -542,6 +546,27 @@ def _build_child_script(code, *, document_path, result_path, mode="sandbox"):
     raise ValueError("unknown child-script mode: {!r}".format(mode))
 
 
+def _run_sandbox_process(*args, **kwargs):
+    """Wait for the child off the GUI thread, keeping paints and timers alive."""
+    if "FreeCADGui" in sys.modules:
+        from ..ui.compat import QtCore
+        app = QtCore.QCoreApplication.instance()
+        if app and QtCore.QThread.currentThread() == app.thread():
+            from concurrent.futures import ThreadPoolExecutor
+            loop = QtCore.QEventLoop()
+            timer = QtCore.QTimer()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                task = pool.submit(subprocess.run, *args, **kwargs)
+                timer.timeout.connect(lambda: loop.quit() if task.done() else None)
+                timer.start(50)
+                try:
+                    loop.exec_(QtCore.QEventLoop.ExcludeUserInputEvents)
+                finally:
+                    timer.stop()
+                return task.result()
+    return subprocess.run(*args, **kwargs)
+
+
 def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None) -> tuple:
     """Test code in a headless FreeCAD subprocess.
 
@@ -562,7 +587,7 @@ def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None
         with open(script_file, "w") as f:
             f.write(harness)
 
-        proc = subprocess.run(
+        proc = _run_sandbox_process(
             [freecad_bin, "-c", script_file],
             timeout=timeout,
             capture_output=True,
@@ -611,13 +636,12 @@ def _sandbox_test(code: str, timeout: int = 15, document_path: str | None = None
                     + "\n".join(console_errors))
             return False, "Sandbox: " + "\n".join(problems)
 
-        return True, ""  # No result file but process exited OK
+        return False, "Sandbox: validation produced no result."
 
     except subprocess.TimeoutExpired:
         return False, "Sandbox: code timed out after {} seconds".format(timeout)
     except Exception as e:
-        # Sandbox itself failed — don't block execution
-        return True, ""
+        return False, f"Sandbox: validation failed: {e}"
     finally:
         for f in (script_file, result_file):
             try:
@@ -781,6 +805,9 @@ def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
     # It then runs without an undo transaction — there is nothing to undo
     # into — and whatever document it leaves active becomes the GUI's.
     target_doc = get_synced_active_document()
+    if sandbox and not skip_safety and target_doc is not pre_doc:
+        return ExecutionResult(success=False, stdout="", code=code,
+                               stderr="Active document changed during validation.")
     doc_name = target_doc.Name if target_doc is not None else None
 
     # Build execution namespace with FreeCAD modules
@@ -799,10 +826,16 @@ def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
 
     doc = target_doc
     success = True
+    transaction_open = False
+    restore_undo = False
     try:
         # Layer 3: Undo transaction
         if doc:
+            if getattr(doc, "UndoMode", None) == 0:
+                doc.UndoMode = 1
+                restore_undo = True
             doc.openTransaction("AI Code Execution")
+            transaction_open = True
 
         # Set an alarm timeout to catch infinite loops / hangs
         _old_handler = None
@@ -817,6 +850,7 @@ def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
 
         try:
             exec(code, namespace)
+            _recompute(namespace)
         finally:
             if not skip_safety:
                 try:
@@ -826,10 +860,6 @@ def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
                 except (OSError, AttributeError):
                     pass
 
-        # Recompute and commit
-        _recompute(namespace)
-        if doc:
-            doc.commitTransaction()
         import FreeCAD as App
         if doc_name is not None:
             d = App.getDocument(doc_name)
@@ -840,17 +870,20 @@ def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
         else:
             from .active_document import resolve_active_document
             d = resolve_active_document()
+        if transaction_open:
+            doc.commitTransaction()
+            transaction_open = False
         if d is not None:
             refresh_gui_for_document(d)
-    except Exception:
+    except (Exception, SystemExit):
         success = False
         traceback.print_exc(file=captured_err)
-        if doc:
+        if transaction_open:
             try:
                 doc.abortTransaction()
                 doc.recompute()
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"Rollback failed: {exc}", file=captured_err)
         # Code that opened or created a document before failing left it
         # active, and the next tools silently worked in it (#183). Go back to
         # the document the code ran in, as the success path does.
@@ -862,6 +895,11 @@ def execute_code(code: str, timeout: int | None = None, sandbox: bool = True,
             except Exception:
                 pass
     finally:
+        if restore_undo:
+            try:
+                doc.UndoMode = 0
+            except Exception as exc:
+                print(f"Could not restore undo mode: {exc}", file=captured_err)
         sys.stdout = old_stdout
         sys.stderr = old_stderr
 

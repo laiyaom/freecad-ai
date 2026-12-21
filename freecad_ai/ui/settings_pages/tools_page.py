@@ -60,7 +60,9 @@ class ToolsPage(SettingsPage):
                       "Off: send all tool schemas every turn\n"
                       "Keyword: IDF-weighted token match, no extra LLM call\n"
                       "LLM: semantic ranking via a small/fast LLM\n"
-                      "Both keyword and LLM include pinned tools unconditionally.")
+                      "Both methods include pinned tools.\n"
+                      "Subscription keeps all tools registered and prioritizes the top matches.\n"
+                      "LLM ranking needs a reranking API profile or falls back to keyword matching.")
         )
         method_layout.addWidget(self.rerank_method_combo)
         method_layout.addStretch()

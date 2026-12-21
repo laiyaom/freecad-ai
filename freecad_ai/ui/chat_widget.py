@@ -58,7 +58,7 @@ from .message_view import (
     render_truncation_warning,
 )
 from .code_review_dialog import CodeReviewDialog
-from .codex_models import CodexModelsWorker, fill_model_combo, fill_effort_combo
+from .codex_models import subscription_catalog, fill_model_combo, fill_effort_combo
 
 
 logger = logging.getLogger(__name__)
@@ -158,6 +158,8 @@ def _run_reranker(cfg, pairs, user_text):
             # deterministic unless the profile itself sets a temperature.
             # Those are call-site properties and stay fixed whichever
             # profile the user points the reranker at.
+            if cfg.uses_codex and cfg.utility_profiles.get("rerank") not in cfg.profiles:
+                raise ValueError("No reranking API profile selected")
             profile = resolve_profile(cfg, "rerank")
             params = resolve_params(cfg, profile)
             client = create_client(
@@ -615,7 +617,10 @@ class _LLMWorker(QThread):
 
         self._tool_result_ready.lock()
         elapsed = 0
-        deadline = 300000  # ms (5 min) — backstop against a hung/crashed main thread
+        deadline = 300000
+        if tool_name == "execute_code":
+            from ..core.executor import _configured_timeout
+            deadline = max(deadline, (_configured_timeout() * 2 + 30) * 1000)
         while self._pending_result is None:
             if self.isInterruptionRequested():
                 self._tool_result_ready.unlock()
@@ -645,8 +650,8 @@ class _CodexWorker(_LLMWorker):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         cfg = get_config()
-        self.model = cfg.selected_codex_model
-        self.effort = cfg.selected_codex_effort
+        self.model, self.effort = self._work.codex_selection or (
+            cfg.selected_codex_model, cfg.selected_codex_effort)
         self.api_key = cfg.codex_auth_key
         self.completed_thread_id = ""
         self.tools_digest = ""
@@ -660,12 +665,33 @@ class _CodexWorker(_LLMWorker):
         try:
             messages = self._work.get_messages_for_api(start_index=self.start_index,
                                                        strip_thinking=True)
+            if self.start_index:
+                # Used only for a fresh thread. Native resume sends new_messages.
+                earlier = [m for m in self._work.messages[:self.start_index]
+                           if m.get("role") in ("user", "assistant") and
+                           isinstance(m.get("content"), str) and m["content"].strip()]
+                if earlier:
+                    excerpts = earlier[:2] + earlier[2:][-14:]
+                    history = "\n".join(m["role"] + ": " + m["content"][:600] for m in excerpts)
+                    messages = [{"role": "user", "content": "Earlier history (excerpts):\n" + history}] + messages
             tools = self.registry.to_mcp_schema(self.filter_names) if self.registry else []
+            # Accept checkpoints saved before schemas were sorted.
+            prior_digest = hashlib.sha256(
+                json.dumps(tools, sort_keys=True).encode("utf-8")).hexdigest()
+            tools.sort(key=lambda t: t["name"])
+            if self.registry:
+                cfg = get_config()
+                if cfg.rerank_method in ("keyword", "llm"):
+                    ranked = _run_reranker(cfg, self.registry.list_name_description_pairs(),
+                                           _extract_latest_user_text(self._work))
+                    # Dynamic tool schemas are fixed at thread creation.
+                    if ranked:
+                        self.system_prompt += "\nPrefer these tools for this turn: " + ", ".join(ranked)
             self.tools_digest = hashlib.sha256(
                 json.dumps(tools, sort_keys=True).encode("utf-8")).hexdigest()
             thread_id = ""
             new_messages = None
-            if checkpoint and checkpoint.tools_digest == self.tools_digest:
+            if checkpoint and checkpoint.tools_digest in (prior_digest, self.tools_digest):
                 # Only messages appended since the prior completed turn are
                 # sent. Codex owns the older (possibly compacted) context.
                 new_messages = self._work.get_messages_for_api(
@@ -690,6 +716,7 @@ class _CodexWorker(_LLMWorker):
             finally:
                 # A connection/login/resume failure before turn/start has
                 # not changed the acknowledged native conversation.
+                self.token_usage = getattr(server, "token_usage", {})
                 if server.turn_dispatched:
                     self.retry_checkpoint = None
             self._emit(self.response_finished, self._full_response)
@@ -742,7 +769,6 @@ class _CodexWorker(_LLMWorker):
 
 class _CompactionWorker(QThread):
     """Background thread that summarizes older messages for context compaction."""
-    finished = Signal(str)  # summary text
 
     def __init__(self, conversation_text, parent=None):
         super().__init__(parent)
@@ -771,10 +797,10 @@ class _CompactionWorker(QThread):
                 messages,
                 system="You are a conversation summarizer. Be concise but preserve key technical details."
             )
-            self.finished.emit(summary)
+            self.summary = summary
         except Exception as e:
             # On failure, emit empty string (compaction will be skipped)
-            self.finished.emit("")
+            self.summary = ""
 
 
 # ── Image-aware input widgets ──────────────────────────────
@@ -1111,7 +1137,8 @@ class ChatDockWidget(QDockWidget):
 
         self.conversation = Conversation()
         self._worker = None
-        self._codex_models_worker = None
+        self._catalog = subscription_catalog()
+        self._catalog.changed.connect(self._catalog_changed)
         self._codex_models = None
         self._codex_catalog_key = None
         self._codex_configured_model = ""
@@ -1199,10 +1226,7 @@ class ChatDockWidget(QDockWidget):
 
     def _mark_shutdown(self):
         self._shutting_down = True
-        model_worker = getattr(self, "_codex_models_worker", None)
-        if model_worker is not None and model_worker.isRunning():
-            model_worker.requestInterruption()
-        running = [self._worker, getattr(self, "_compaction_worker", None), model_worker]
+        running = [self._worker, getattr(self, "_compaction_worker", None)]
         for worker in running + list(self._detached_workers):
             # Close and aboutToQuit both land here: keep each thread once.
             if (worker is not None and worker.isRunning()
@@ -1214,16 +1238,6 @@ class ChatDockWidget(QDockWidget):
                 t.stop()
             except Exception:
                 pass
-
-    def eventFilter(self, obj, event):
-        try:
-            if event.type() == QtCore.QEvent.Close:
-                mw = self._get_main_window()
-                if obj is mw:
-                    self._mark_shutdown()
-        except Exception:
-            pass
-        return False
 
     def _get_main_window(self):
         """Resolve the QMainWindow. self.parent() returns None when floating."""
@@ -1365,13 +1379,19 @@ class ChatDockWidget(QDockWidget):
         self._codex_refresh_btn.setFixedWidth(34)
         self._codex_refresh_btn.setAccessibleName("Refresh Codex models")
         self._codex_refresh_btn.setToolTip("Fetch models for the selected Codex connection.")
-        self._codex_refresh_btn.clicked.connect(self._refresh_codex_models)
+        self._codex_refresh_btn.clicked.connect(lambda: self._refresh_codex_models(True))
         model_layout.addWidget(self._codex_refresh_btn)
         layout.addWidget(self._model_row)
         self._provider_model_label = QLabel()
         self._provider_model_label.setWordWrap(True)
         self._provider_model_label.setTextFormat(Qt.PlainText)
         layout.addWidget(self._provider_model_label)
+        self._progress = QLabel()
+        self._progress.setTextFormat(Qt.PlainText)
+        self._progress.setWordWrap(True)
+        layout.addWidget(self._progress)
+        self._progress_timer = QtCore.QTimer(self)
+        self._progress_timer.timeout.connect(self._update_progress)
 
         # ── Chat display ──
         self.chat_display = QTextBrowser()
@@ -1552,6 +1572,8 @@ class ChatDockWidget(QDockWidget):
     # ── Event filter (Enter to send, Up/Down for history) ───
 
     def eventFilter(self, obj, event):
+        if event.type() == QtCore.QEvent.Close and obj is self._get_main_window():
+            self._mark_shutdown()
         if obj is self.input_edit and event.type() == QtCore.QEvent.KeyPress:
             if self._handle_input_keypress(event):
                 return True
@@ -1619,6 +1641,15 @@ class ChatDockWidget(QDockWidget):
 
     def _send_message(self):
         """Send the current input to the LLM."""
+        compactor = getattr(self, "_compaction_worker", None)
+        if compactor is not None:
+            self._compaction_worker = None
+            compactor.requestInterruption()
+            compactor.setParent(None)
+            self._detached_workers.append(compactor)
+            self._set_loading(False)
+            self._progress.setText("Stopped")
+            return
         if self._worker and self._worker.isRunning():
             # Button is in "Stop" state — interrupt the in-flight run instead
             # of sending. Input is usually empty here, so this must run before
@@ -1996,17 +2027,18 @@ class ChatDockWidget(QDockWidget):
         combo.setCurrentIndex(combo.findData(selection))
         combo.blockSignals(False)
         self._model_row.setVisible(cfg.uses_codex)
-        self._provider_model_label.setVisible(not cfg.uses_codex)
+        self._provider_model_label.setVisible(cfg.chat_backend == "provider")
         self._provider_model_label.setText(cfg.provider.model)
         key = self._codex_key(cfg)
         changed = key != self._codex_catalog_key
         if changed:
             self._codex_catalog_key = key
-            self._codex_models = None
-            self._codex_configured_model = ""
+            self._codex_models = self._catalog.models
+            self._codex_configured_model = self._catalog.configured_model
         if cfg.uses_codex:
+            override = self.conversation.codex_selection
             fill_model_combo(self.codex_model_combo, self._codex_models,
-                             cfg.selected_codex_model)
+                             override[0] if override else cfg.selected_codex_model)
             self._sync_codex_efforts()
             if changed:
                 self._refresh_codex_models()
@@ -2027,73 +2059,40 @@ class ChatDockWidget(QDockWidget):
         save_current_config()
         notify_config_changed()
 
-    def _refresh_codex_models(self):
-        cfg = get_config()
-        key = self._codex_key(cfg)
-        if key is None or self._codex_models_worker is not None:
-            return
-        self._codex_refresh_btn.setEnabled(False)
-        self._codex_refresh_btn.setText("…")
-        worker = CodexModelsWorker(self, key)
-        self._codex_models_worker = worker
-        worker.models_ready.connect(self._on_codex_models)
-        worker.error_occurred.connect(self._on_codex_models_error)
-        worker.finished.connect(self._on_codex_models_finished)
-        worker.start()
+    def _refresh_codex_models(self, force=False):
+        self._catalog.refresh(force=force)
 
-    @Slot(object, str)
-    def _on_codex_models(self, models, configured_model):
-        if self._codex_models_worker.key != self._codex_key(get_config()):
-            return
-        self._codex_models = models
-        self._codex_configured_model = configured_model
-        fill_model_combo(self.codex_model_combo, models,
-                         get_config().selected_codex_model)
-        self.codex_model_combo.setToolTip("Select a model available for the selected Codex access method.")
-        self._sync_codex_efforts()
-
-    @Slot(str)
-    def _on_codex_models_error(self, error):
-        if self._codex_models_worker.key != self._codex_key(get_config()):
-            return
-        self.codex_model_combo.setToolTip(error)
-        self._append_html(render_message("system", f"Could not refresh Codex models: {error}"))
-
-    @Slot()
-    def _on_codex_models_finished(self):
-        worker = self._codex_models_worker
-        self._codex_models_worker = None
-        self._codex_refresh_btn.setText("↻")
-        self._codex_refresh_btn.setEnabled(not self._turn_open)
-        if worker is not None:
-            changed = worker.key != self._codex_key(get_config())
-            worker.deleteLater()
-            if changed and not self._shutting_down:
-                self._refresh_codex_models()
+    def _catalog_changed(self):
+        busy = self._catalog.worker is not None
+        self._codex_refresh_btn.setText("…" if busy else "↻")
+        self._codex_refresh_btn.setEnabled(not busy and not self._turn_open)
+        self.codex_model_combo.setToolTip(self._catalog.status)
+        self._codex_models = self._catalog.models
+        self._codex_configured_model = self._catalog.configured_model
+        if get_config().uses_codex:
+            self._sync_connection_controls()
 
     def _on_codex_model_changed(self, index):
-        cfg = get_config()
-        cfg.selected_codex_model = self.codex_model_combo.itemData(index) or ""
-        if self._codex_models is None:
-            cfg.selected_codex_effort = ""
+        model = self.codex_model_combo.itemData(index) or ""
+        effort = self.codex_effort_combo.currentData() if self._codex_models else ""
+        self.conversation.codex_selection = (model, effort or "")
         self._sync_codex_efforts()
-        save_current_config()
 
     def _sync_codex_efforts(self):
         cfg = get_config()
+        model, effort = self.conversation.codex_selection or (
+            cfg.selected_codex_model, cfg.selected_codex_effort)
         combo = self.codex_effort_combo
         selected = fill_effort_combo(combo, self._codex_models,
-                                     self._codex_configured_model,
-                                     cfg.selected_codex_model,
-                                     cfg.selected_codex_effort)
+                                     self._codex_configured_model, model, effort)
         combo.setEnabled(not self._turn_open and combo.count() > 1)
-        if selected != cfg.selected_codex_effort:
-            cfg.selected_codex_effort = selected
-            save_current_config()
+        if selected != effort:
+            self.conversation.codex_selection = (model, selected)
 
     def _on_codex_effort_changed(self, index):
-        get_config().selected_codex_effort = self.codex_effort_combo.itemData(index) or ""
-        save_current_config()
+        self.conversation.codex_selection = (
+            self.codex_model_combo.currentData() or "",
+            self.codex_effort_combo.itemData(index) or "")
 
     def _ensure_vision_fallback(self):
         """Connect non-deferred MCP servers and search for a vision fallback.
@@ -2213,6 +2212,8 @@ class ChatDockWidget(QDockWidget):
             self.conversation.save()
 
         self.conversation = Conversation()
+        self._progress.clear()
+        self._sync_connection_controls()
         self._refresh_input_history()
         self.chat_display.clear()
 
@@ -2270,6 +2271,8 @@ class ChatDockWidget(QDockWidget):
             # Load the selected conversation
             try:
                 self.conversation = Conversation.load(conv_id)
+                self._progress.clear()
+                self._sync_connection_controls()
                 self._refresh_input_history()
                 self._rerender_chat()
                 self._append_html(render_message(
@@ -2327,12 +2330,20 @@ class ChatDockWidget(QDockWidget):
 
         # Use a background thread to generate the summary
         self._set_loading(True)
+        self._phase = "Compacting context"
         self._compaction_worker = _CompactionWorker(summary_text, parent=self)
         self._compaction_worker.finished.connect(self._on_compaction_finished)
         self._compaction_worker.start()
 
-    def _on_compaction_finished(self, summary):
+    def _on_compaction_finished(self):
         """Handle compaction result and continue sending."""
+        compactor = self.sender()
+        if compactor is not self._compaction_worker:
+            self._release_detached(compactor)
+            return
+        summary = compactor.summary
+        compactor.deleteLater()
+        self._compaction_worker = None
         if summary:
             self.conversation.compact(summary, keep_recent=4)
             self._append_html(
@@ -2726,10 +2737,8 @@ class ChatDockWidget(QDockWidget):
         if not self._from_current_worker():
             return
         self._turn_open = False
-        self._set_loading(False)
-
-        # Store in conversation - include any tool call info from the worker
         self._store_tool_results(full_response)
+        self._set_loading(False)
         if isinstance(self._worker, _CodexWorker) and self._worker.api_key is None:
             if self._worker.completed_thread_id:
                 self.conversation.codex_session = CodexSession(
@@ -2916,6 +2925,7 @@ class ChatDockWidget(QDockWidget):
         """Render tool call start in the chat."""
         if not self._from_current_worker():
             return
+        self._phase = "Running " + tool_name
         self._append_html(render_tool_call(tool_name, call_id, started=True))
 
     @Slot(str, str, bool, str)
@@ -2923,6 +2933,7 @@ class ChatDockWidget(QDockWidget):
         """Render tool call result in the chat."""
         if not self._from_current_worker():
             return
+        self._phase = "Thinking"
         self._append_html(render_tool_call(
             tool_name, call_id, started=False, success=success, output=output
         ) + '<p style="white-space: pre-wrap;"></p>')
@@ -2961,6 +2972,9 @@ class ChatDockWidget(QDockWidget):
         """Execute a tool call on the main thread. Connected to worker's tool_exec_requested signal."""
         if not self._from_current_worker():
             return
+        worker = self._worker
+        if worker.isInterruptionRequested():
+            return
         if not self._tool_registry:
             result = {"success": False, "output": "", "error": "No tool registry"}
         else:
@@ -2976,8 +2990,8 @@ class ChatDockWidget(QDockWidget):
             }
 
         # Signal the worker thread that the result is ready
-        if self._worker:
-            self._worker.set_tool_result(result)
+        if worker is self._worker:
+            worker.set_tool_result(result)
 
     # ── Code execution ──────────────────────────────────────
 
@@ -3288,9 +3302,27 @@ class ChatDockWidget(QDockWidget):
                     dlg.show()
                     return
 
+    def _update_progress(self):
+        elapsed = int(time.monotonic() - self._started_at)
+        self._progress.setText(f"{self._phase} · {elapsed}s")
+
     def _set_loading(self, loading):
         """Enable/disable input while LLM is processing."""
         colors = _get_theme_colors()
+        if loading:
+            self._phase = "Thinking"
+            self._started_at = time.monotonic()
+            self._progress_timer.start(1000)
+            self._update_progress()
+        elif self._progress_timer.isActive():
+            self._progress_timer.stop()
+            usage = getattr(self._worker, "token_usage", {})
+            tokens = (usage.get("last") or {}).get("totalTokens") if isinstance(usage, dict) else None
+            window = usage.get("modelContextWindow") if tokens is not None else None
+            self._phase = (f"{tokens:,}" + (f" / {window:,}" if window else "") + " tokens"
+                           if isinstance(tokens, int) else
+                           f"~{self.conversation.estimated_tokens():,} local tokens")
+            self._update_progress()
         self.send_btn.setEnabled(True)
         self.input_edit.setReadOnly(loading)
         self._settings_btn.setEnabled(not loading)
@@ -3299,7 +3331,7 @@ class ChatDockWidget(QDockWidget):
         self.connection_combo.setEnabled(not loading)
         self.codex_model_combo.setEnabled(not loading)
         self.codex_effort_combo.setEnabled(not loading and self.codex_effort_combo.count() > 1)
-        self._codex_refresh_btn.setEnabled(not loading and self._codex_models_worker is None)
+        self._codex_refresh_btn.setEnabled(not loading and self._catalog.worker is None)
         if loading:
             self.send_btn.setText("Stop")
             self.send_btn.setStyleSheet(

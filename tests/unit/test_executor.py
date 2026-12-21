@@ -1092,3 +1092,14 @@ class TestStderrErrorsReachTheVerdict:
             b"__FCAI_USER_CODE_END__\n", tmp_path)
         assert ok is False
         assert "invalid shape" in msg and "subshape not found" in msg
+
+
+def test_sandbox_rejects_missing_verdict(monkeypatch):
+    from freecad_ai.core import executor
+    import subprocess
+
+    monkeypatch.setattr(executor, "_find_freecad_cmd", lambda: "freecadcmd")
+    monkeypatch.setattr(executor, "_run_sandbox_process",
+                        lambda *a, **kw: subprocess.CompletedProcess([], 0, b"", b""))
+    ok, error = executor._sandbox_test("pass")
+    assert not ok and "no result" in error
