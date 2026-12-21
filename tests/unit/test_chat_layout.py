@@ -135,3 +135,44 @@ def test_stop_during_compaction_prevents_followup(monkeypatch, tmp_config_dir):
         dock.close()
         dock.deleteLater()
         app.processEvents()
+
+
+def test_table_format_and_streaming_scrollback(monkeypatch, tmp_config_dir):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    monkeypatch.setattr(chat_widget.ChatDockWidget, "_refresh_codex_models", lambda self: None)
+    dock = chat_widget.ChatDockWidget()
+    try:
+        dock.resize(320, 510)
+        dock.show()
+        display = dock.chat_display
+        assert dock._progress.isHidden()
+        dock.conversation.messages = [{"role": "assistant", "content": (
+            "| 部件 | 参数 | 说明 |\n"
+            "| --- | :---: | ---: |\n"
+            "| 外壳 | `2 ** 3 * r` | `a|b` |\n\n"
+            + "长段落\n\n" * 50 + "https://example.org/" + "a" * 500
+        )}]
+        dock._rerender_chat()
+        app.processEvents()
+        plain = display.toPlainText()
+        assert "部件: 外壳" in plain and "参数: 2 ** 3 * r" in plain
+        assert "说明: a|b" in plain and "| ---" not in plain
+        assert display.horizontalScrollBar().maximum() == 0
+        bar = display.verticalScrollBar()
+        assert bar.maximum() > 100
+        bar.setValue(55)
+        dock._on_token("streaming" * 50)
+        dock._append_html("<p>tool result</p>")
+        app.processEvents()
+        assert bar.value() == 55
+        dock._rerender_chat()
+        assert bar.value() == 55
+        display.selectAll()
+        selected = display.textCursor().selectedText()
+        dock._on_token("new text")
+        assert display.textCursor().hasSelection()
+        assert display.textCursor().selectedText().startswith(selected)
+    finally:
+        dock.close()
+        dock.deleteLater()
+        app.processEvents()

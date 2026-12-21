@@ -10,6 +10,7 @@ tool calls on the main thread, feed results back to the LLM.
 """
 
 import copy
+from contextlib import contextmanager
 import json
 import logging
 import re
@@ -1389,6 +1390,7 @@ class ChatDockWidget(QDockWidget):
         self._progress = QLabel()
         self._progress.setTextFormat(Qt.PlainText)
         self._progress.setWordWrap(True)
+        self._progress.hide()
         layout.addWidget(self._progress)
         self._progress_timer = QtCore.QTimer(self)
         self._progress_timer.timeout.connect(self._update_progress)
@@ -1399,13 +1401,13 @@ class ChatDockWidget(QDockWidget):
         self.chat_display.setOpenExternalLinks(False)
         self.chat_display.setOpenLinks(False)
         font = QApplication.font()
-        font.setPointSize(max(11, font.pointSize()))
+        font.setPointSize(max(12, font.pointSize()))
         font.setWeight(QtGui.QFont.Normal)
         self.chat_display.setFont(font)
         self.chat_display.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.chat_display.setLineWrapMode(QTextEdit.WidgetWidth)
         self.chat_display.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
-        self.chat_display.document().setDocumentMargin(10)
+        self.chat_display.document().setDocumentMargin(12)
         self.chat_display.setStyleSheet(get_chat_display_stylesheet())
         self.chat_display.anchorClicked.connect(self._handle_anchor_click)
         layout.addWidget(self.chat_display, 1)
@@ -1431,7 +1433,7 @@ class ChatDockWidget(QDockWidget):
         colors = _get_theme_colors()
         self.input_edit.setStyleSheet(
             f"QTextEdit {{ background-color: {colors['chat_bg']}; color: {colors['chat_text']}; "
-            f"border: 1px solid {colors['chat_border']}; }}"
+            f"border: 1px solid {colors['chat_border']}; border-radius: 5px; }}"
         )
         self.input_edit.installEventFilter(self)
         self.input_edit.image_added.connect(self._on_image_added)
@@ -1523,7 +1525,7 @@ class ChatDockWidget(QDockWidget):
         self.chat_display.setStyleSheet(get_chat_display_stylesheet())
         self.input_edit.setStyleSheet(
             f"QTextEdit {{ background-color: {colors['chat_bg']}; color: {colors['chat_text']}; "
-            f"border: 1px solid {colors['chat_border']}; }}"
+            f"border: 1px solid {colors['chat_border']}; border-radius: 5px; }}"
         )
         if not self.send_btn.isEnabled():
             # Loading state
@@ -2212,7 +2214,7 @@ class ChatDockWidget(QDockWidget):
             self.conversation.save()
 
         self.conversation = Conversation()
-        self._progress.clear()
+        self._progress.hide()
         self._sync_connection_controls()
         self._refresh_input_history()
         self.chat_display.clear()
@@ -2271,7 +2273,7 @@ class ChatDockWidget(QDockWidget):
             # Load the selected conversation
             try:
                 self.conversation = Conversation.load(conv_id)
-                self._progress.clear()
+                self._progress.hide()
                 self._sync_connection_controls()
                 self._refresh_input_history()
                 self._rerender_chat()
@@ -2634,6 +2636,19 @@ class ChatDockWidget(QDockWidget):
 
     # ── Streaming handlers ──────────────────────────────────
 
+    @contextmanager
+    def _chat_end(self):
+        """Follow new text only while the reader is at the bottom."""
+        display = self.chat_display
+        bar = display.verticalScrollBar()
+        follow = bar.maximum() - bar.value() <= 3 and not display.textCursor().hasSelection()
+        cursor = QTextCursor(display.document())
+        cursor.movePosition(QTextCursor.End)
+        yield cursor
+        if follow:
+            display.setTextCursor(cursor)
+            display.ensureCursorVisible()
+
     @Slot(str)
     def _on_thinking(self, chunk):
         """Handle a thinking/reasoning delta — render dimmed."""
@@ -2648,40 +2663,28 @@ class ChatDockWidget(QDockWidget):
                 + '<p style="white-space: pre-wrap;"></p>'
             )
 
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        text_format = QtGui.QTextCharFormat()
-        text_format.setFont(self.chat_display.font())
-        text_format.setFontPointSize(10)
-        text_format.setFontItalic(True)
-        text_format.setForeground(QtGui.QColor(colors["thinking_text"]))
-        cursor.insertText(chunk, text_format)
-        self.chat_display.setTextCursor(cursor)
-        self.chat_display.ensureCursorVisible()
+        with self._chat_end() as cursor:
+            text_format = QtGui.QTextCharFormat()
+            text_format.setFont(self.chat_display.font())
+            text_format.setFontPointSize(10)
+            text_format.setFontItalic(True)
+            text_format.setForeground(QtGui.QColor(colors["thinking_text"]))
+            cursor.insertText(chunk, text_format)
 
     @Slot(str)
     def _on_token(self, chunk):
-        """Handle a streamed token — append to the display."""
+        """Append streamed text without moving the reader's selection."""
         if not self._from_current_worker():
             return
-        # Separate reasoning and regular content.
-        if self._in_thinking:
-            self._in_thinking = False
-            cursor = self.chat_display.textCursor()
-            cursor.movePosition(QTextCursor.End)
-            cursor.insertBlock()
-            self.chat_display.setTextCursor(cursor)
-
         self._streaming_html += chunk
-
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        text_format = QtGui.QTextCharFormat()
-        text_format.setFont(self.chat_display.font())
-        text_format.setForeground(QtGui.QColor(_get_theme_colors()["chat_text"]))
-        cursor.insertText(chunk, text_format)
-        self.chat_display.setTextCursor(cursor)
-        self.chat_display.ensureCursorVisible()
+        with self._chat_end() as cursor:
+            if self._in_thinking:
+                self._in_thinking = False
+                cursor.insertBlock()
+            text_format = QtGui.QTextCharFormat()
+            text_format.setFont(self.chat_display.font())
+            text_format.setForeground(QtGui.QColor(_get_theme_colors()["chat_text"]))
+            cursor.insertText(chunk, text_format)
 
     def _store_tool_results(self, full_response=""):
         """Store tool results from worker into conversation. Idempotent — skips if already stored."""
@@ -3180,14 +3183,11 @@ class ChatDockWidget(QDockWidget):
     # ── UI helpers ──────────────────────────────────────────
 
     def _append_html(self, html_str):
-        """Append HTML to the chat display and scroll to bottom."""
-        cursor = self.chat_display.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        if cursor.block().length() > 1:
-            cursor.insertBlock(QtGui.QTextBlockFormat(), QtGui.QTextCharFormat())
-        cursor.insertHtml(html_str)
-        self.chat_display.setTextCursor(cursor)
-        self.chat_display.ensureCursorVisible()
+        """Append a message without interrupting scrollback."""
+        with self._chat_end() as cursor:
+            if cursor.block().length() > 1:
+                cursor.insertBlock(QtGui.QTextBlockFormat(), QtGui.QTextCharFormat())
+            cursor.insertHtml(html_str)
 
     def _rerender_chat(self):
         """Re-render the entire chat history with proper formatting."""
@@ -3232,12 +3232,13 @@ class ChatDockWidget(QDockWidget):
                         html_parts.append(render_plan_buttons(partial, allow_execute=False))
 
             full_html = "".join(html_parts)
-            self.chat_display.setHtml(full_html)
-
             scrollbar = self.chat_display.verticalScrollBar()
-            scrollbar.setValue(scrollbar.maximum())
+            old_position = scrollbar.value()
+            follow = old_position == scrollbar.maximum()
+            self.chat_display.setHtml(full_html)
+            scrollbar.setValue(scrollbar.maximum() if follow else old_position)
         except Exception:
-            pass  # Keep existing display content on error
+            logger.exception("Failed to render chat history")
 
     def _handle_anchor_click(self, url):
         """Handle clicks on anchor links in the chat (Execute/Copy/Image buttons)."""
@@ -3311,6 +3312,7 @@ class ChatDockWidget(QDockWidget):
         colors = _get_theme_colors()
         if loading:
             self._phase = "Thinking"
+            self._progress.show()
             self._started_at = time.monotonic()
             self._progress_timer.start(1000)
             self._update_progress()

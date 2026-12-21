@@ -34,7 +34,7 @@ _CACHED_THEME_COLORS = None
 _LIGHT_THEME_COLORS = {
     "chat_bg": "#ffffff",
     "panel_bg": "#f4f5f7",
-    "chat_text": "#000000",
+    "chat_text": "#202b3a",
     "chat_border": "#d6dbe1",
     "user_bg": "#edf4ff",
     "user_label": "#1565c0",
@@ -63,8 +63,8 @@ _LIGHT_THEME_COLORS = {
     "thinking_border": "#cccccc",
     "thinking_text": "#667085",
     "thinking_label": "#64748b",
-    "inline_code_bg": "#e0e0e0",
-    "inline_code_text": "#111111",
+    "inline_code_bg": "#eaf0f7",
+    "inline_code_text": "#214e79",
 }
 
 _DARK_THEME_COLORS = {
@@ -231,7 +231,7 @@ def get_chat_display_stylesheet() -> str:
         f"border: 1px solid {colors['chat_border']}; "
         f"background-color: {colors['chat_bg']}; "
         f"color: {colors['chat_text']}; "
-        "font-weight: normal; "
+        "font-weight: normal; border-radius: 5px; "
         "}"
     )
 
@@ -276,7 +276,7 @@ def render_message_header(label: str, color: str) -> str:
     """Render the role label with consistent spacing in streamed and saved messages."""
     return (
         f'<p style="margin: 12px 0 5px; font-weight: bold; '
-        f'font-size: 10pt; color: {color};">{html.escape(label)}</p>'
+        f'font-size: 11pt; color: {color};">{html.escape(label)}</p>'
     )
 
 
@@ -284,10 +284,10 @@ def render_code_block(code: str, language: str = "python") -> str:
     """Render wrapping code without changing its whitespace."""
     colors = _get_theme_colors()
     return (
-        f'<p style="margin: 8px 0 0; font-size: 9pt; color: {colors["code_lang"]}; '
+        f'<p style="margin: 8px 0 0; font-size: 10pt; color: {colors["code_lang"]}; '
         f'background-color: {colors["code_lang_bg"]};">{html.escape(language)}</p>'
         f'<p style="margin: 0 0 9px; background-color: {colors["code_bg"]}; '
-        f'color: {colors["code_text"]}; font-family: monospace; font-weight: normal; font-size: 10pt; '
+        f'color: {colors["code_text"]}; font-family: monospace; font-weight: normal; font-size: 11pt; line-height: 130%; '
         f'white-space: pre-wrap;">{html.escape(code.rstrip())}</p>'
     )
 
@@ -305,14 +305,14 @@ def render_plan_buttons(code: str, allow_execute: bool = True) -> str:
         buttons.append(
             f'<a href="execute:{encoded}" style="text-decoration: none; '
             f'background-color: #2e7d32; color: white; padding: 3px 12px; '
-            f'border-radius: 3px; font-size: 10pt; margin-right: 6px;">'
-            f'{translate("ChatDockWidget", "Execute")}</a> '
+            f'font-size: 11pt; font-weight: bold;">&nbsp;'
+            f'{translate("ChatDockWidget", "Execute")}&nbsp;</a>'
         )
     buttons.append(
         f'<a href="copy:{encoded}" style="text-decoration: none; '
         f'background-color: #666; color: white; padding: 3px 12px; '
-        f'border-radius: 3px; font-size: 10pt;">'
-        f'{translate("ChatDockWidget", "Copy")}</a>'
+        f'font-size: 11pt; font-weight: bold;">&nbsp;'
+        f'{translate("ChatDockWidget", "Copy")}&nbsp;</a>'
     )
     return '<p style="margin: 5px 0 8px;">{}</p>'.format(" &nbsp; ".join(buttons))
 
@@ -613,6 +613,28 @@ def _format_content(text: str) -> str:
     return "".join(parts)
 
 
+def _table_cells(line):
+    # Ignore escaped pipes and pipes inside inline code.
+    cells = re.split(r"(?<!\\)\|(?=(?:[^`]*`[^`]*`)*[^`]*$)", line.strip())
+    if cells and not cells[0]:
+        cells.pop(0)
+    if cells and not cells[-1]:
+        cells.pop()
+    return [c.strip().replace(r"\|", "|") for c in cells]
+
+
+def _format_table_row(headers, values):
+    """Use wrapping labeled rows instead of fixed columns in a narrow dock."""
+    def inline(value):
+        return _format_inline(html.escape(value))
+
+    title = inline(headers[0]) + ": " + inline(values[0])
+    fields = [f"{inline(key)}: {inline(value)}"
+              for key, value in zip(headers[1:], values[1:]) if value]
+    return (f'<p style="margin: 5px 0 7px; line-height: 140%;">'
+            f'<b>{title}</b><br>{" &nbsp;·&nbsp; ".join(fields)}</p>')
+
+
 def _format_prose(text: str) -> str:
     """Lay out paragraphs, headings, lists and quotes using Qt rich text blocks."""
     colors = _get_theme_colors()
@@ -622,10 +644,28 @@ def _format_prose(text: str) -> str:
     def flush():
         if paragraph:
             content = "<br>".join(_format_inline(html.escape(line)) for line in paragraph)
-            parts.append(f'<p style="margin: 0 0 8px; line-height: 135%;">{content}</p>')
+            parts.append(f'<p style="margin: 0 0 8px; line-height: 140%;">{content}</p>')
             paragraph.clear()
 
-    for line in text.splitlines():
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if "|" in line and i < len(lines) and "|" in lines[i] and "---" in lines[i]:
+            headers = _table_cells(line)
+            rule = _table_cells(lines[i])
+            if (len(headers) == len(rule) >= 2
+                    and all(re.fullmatch(r":?-{3,}:?", cell) for cell in rule)):
+                flush()
+                i += 1
+                while i < len(lines) and "|" in lines[i]:
+                    cells = _table_cells(lines[i])
+                    if len(cells) != len(headers):
+                        break
+                    parts.append(_format_table_row(headers, cells))
+                    i += 1
+                continue
         if not line.strip():
             flush()
             continue
@@ -635,7 +675,7 @@ def _format_prose(text: str) -> str:
         if heading:
             flush()
             content = _format_inline(html.escape(heading.group(2)))
-            size = 13 if len(heading.group(1)) <= 2 else 11
+            size = 15 if len(heading.group(1)) <= 2 else 13
             parts.append(
                 f'<p style="margin: 10px 0 6px; font-size: {size}pt; '
                 f'font-weight: bold;">{content}</p>'
@@ -647,14 +687,14 @@ def _format_prose(text: str) -> str:
             indent = min(len(item.group(1)), 8) * 4 + 17
             parts.append(
                 f'<p style="margin: 2px 0 4px {indent}px; text-indent: -14px; '
-                f'line-height: 135%;">{marker} {content}</p>'
+                f'line-height: 140%;">{marker} {content}</p>'
             )
         elif quote:
             flush()
             content = _format_inline(html.escape(quote.group(1)))
             parts.append(
                 f'<p style="margin: 3px 0 5px 12px; color: {colors["thinking_text"]}; '
-                f'line-height: 135%;">{content}</p>'
+                f'line-height: 140%;">{content}</p>'
             )
         else:
             paragraph.append(line)
@@ -666,17 +706,16 @@ def _format_inline(text: str) -> str:
     """Apply inline formatting (bold, italic, inline code) to already-escaped HTML text."""
     colors = _get_theme_colors()
 
-    # Inline code
-    text = INLINE_CODE_RE.sub(
-        '<code style="background-color: {bg}; color: {fg}; padding: 1px 4px; '
-        'border-radius: 3px; font-family: monospace;">\\1</code>'.format(
-            bg=colors["inline_code_bg"],
-            fg=colors["inline_code_text"],
-        ),
-        text
-    )
-    # Bold
-    text = BOLD_RE.sub(r"<b>\1</b>", text)
-    # Italic
-    text = ITALIC_RE.sub(r"<i>\1</i>", text)
-    return text
+    # Keep multiplication, powers and literal asterisks intact in code.
+    parts = INLINE_CODE_RE.split(text)
+    for i, part in enumerate(parts):
+        if i % 2:
+            parts[i] = (
+                f'<code style="background-color: {colors["inline_code_bg"]}; '
+                f'color: {colors["inline_code_text"]}; font-family: monospace;">'
+                f'{part}</code>'
+            )
+        else:
+            part = BOLD_RE.sub(r"<b>\1</b>", part)
+            parts[i] = ITALIC_RE.sub(r"<i>\1</i>", part)
+    return "".join(parts)
