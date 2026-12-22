@@ -36,6 +36,7 @@ def match_guides(request, explicit=""):
     text = unicodedata.normalize("NFKC", request).casefold().strip()
     if explicit and explicit != "complex-modeling":
         return [explicit]
+    guides = []
     check = None
     if not explicit:
         if not text or text.startswith(("/", "[system]", "[context summary")):
@@ -46,13 +47,16 @@ def match_guides(request, explicit=""):
             return []
         if re.search(r"修复|修好|排查|\b(?:repair|fix|diagnose)\b", text) and not re.search(
                 r"不要修复|无需修复|只检查", text):
-            return ["model-repair"]
-        build = re.search(r"建模|建一个|做个|帮我做|制作|生成|设计|创建|画|绘制|建造|添加|打孔|钻|拉伸|"
+            guides.append("model-repair")
+        build = re.search(r"建模|建一个|做个|帮我做|制作|生成|设计|创建|画|绘制|建造|添加|打孔|钻|拉伸|修改|继续完善|"
                           r"^(?:please )?model\s|放样|扫掠|描图|转草图|建个|做一|建一|\b(?:make|build|create|design|draw|"
-                          r"generate|add|trace|drill|loft|sweep)\b", text)
+                          r"generate|add|trace|drill|loft|sweep|modify|edit)\b", text)
         check = re.search(r"检查|验证|校验|测量|检测|\b(?:check|verify|validate|measure|inspect)\b", text)
-        if check and (not build or check.start() < build.start()):
-            if re.search(r"模型|几何|实体|体积|尺寸|干涉|间隙|零件|草图|齿轮|"
+        if not build and guides:
+            return guides
+        inspect_only = re.search(r"只(?:检查|验证|测量)|不要修改|\b(?:inspect only|without editing)\b", text)
+        if check and (inspect_only or not build):
+            if re.search(r"模型|几何|实体|体积|尺寸|干涉|间隙|零件|草图|齿轮|手柄|"
                          r"\b(?:geometry|model|solid|volume|dimensions|clearance|part|gear)\b", text):
                 return ["geometry-validation"]
             return []
@@ -69,10 +73,10 @@ def match_guides(request, explicit=""):
         r"复杂|多零件|多部件|分部件|多实体|多组件|分阶段|装配体|机器人|机械臂|齿轮箱|无人机|"
         r"\b(?:complex|multi[- ](?:part|component)|assembly|robot|gearbox|drone)\b", text)
     curved = controller or re.search(r"曲面|流线型|放样|扫掠|\b(?:curved|surface|loft|sweep|ergonomic)\b", text)
-    editable = re.search(r"参数化|可编辑|特征树|\b(?:parametric|editable|partdesign)\b", text)
+    editable = re.search(r"参数化|可编辑|特征树|已有.{0,8}实体|现有.{0,8}实体|"
+                         r"\b(?:parametric|editable|partdesign|existing body)\b", text)
     specialties = [name for name, pattern in _SPECIALTIES
                    if re.search(pattern, text) and not (editable and name in ISOLATED_SKILLS)]
-    guides = []
     if complex_task:
         guides.append("complex-modeling")
     if curved:

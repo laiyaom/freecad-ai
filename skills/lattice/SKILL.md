@@ -13,7 +13,9 @@ Generate a 3D lattice or infill pattern inside a bounding region. Useful for lig
 - **Diagonal**: 45-degree crosshatch
 - **Gyroid** (advanced): triply periodic minimal surface
 
-## Parameters to ask (if not provided)
+## Parameters
+Use the selected region and defaults where applicable. Ask only if the target or functional requirements remain ambiguous.
+
 - **Pattern type**: grid / honeycomb / diagonal
 - **Region**: existing object to fill, or bounding box dimensions
 - **Cell size**: distance between pattern centers (default 10mm)

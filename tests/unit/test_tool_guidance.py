@@ -12,9 +12,9 @@ from freecad_ai.core import system_prompt, tool_guidance
 def test_act_mode_tools_unchanged():
     # Prompt caching (#47) needs the chat prompt byte-identical across
     # unrelated changes. Re-record only on a deliberate rule change (each one
-    # costs every user one cache miss) — last: staged edits and recovery.
+    # costs every user one cache miss) — last: autonomous execution and recovery.
     h = hashlib.sha256(system_prompt.ACT_MODE_TOOLS.encode()).hexdigest()
-    assert h == "3efd36ea7161a8ec418a741efdb979efd52d9f6918d2a04fd36053693cb004c4"
+    assert h == "72ef011aec523bdb6ecfe42e09e1df6fc6178a432928c2898cd5e0b68c4b826e"
 
 
 def test_act_mode_tools_ends_with_the_shared_guidance():
@@ -31,7 +31,7 @@ def test_guidance_has_no_chat_framing():
 # char ~4081 of 5268); measured with a live `claude -p` session (#144).
 CLIENT_CAP = 4000
 KEY_RULES = (
-    "Always create a PartDesign Body with `create_body`",
+    "Reuse the target Body.",
     "**Important — preserve parametric history:**",
     "Execute only what the user requests.",
     "**Important — first-class tools over raw code:**",
@@ -80,7 +80,7 @@ DROPPED = (
 
 KEPT_BULLETS = (
     "- For solid shapes (box, cylinder, sphere, cone, torus): use `create_primitive` (auto-creates a Body; pass body_name to add to an existing Body, operation=\"subtractive\" to cut)",
-    "- For complex profiles or swept shapes: `create_body` → `create_sketch` → `pad_sketch` / `pocket_sketch` / `revolve_sketch`",
+    "- For profiles: `create_sketch` → `pad_sketch`, `pocket_sketch`, `revolve_sketch`, `loft_sketches` or `sweep_sketch`",
     "- To sketch on a SELECTED or named planar face of an existing solid (e.g. \"sketch on the selected face\"): use `create_sketch` with `support` + `face` (get the face name from `list_faces`). It handles the attachment, planar-face validation, and offset — do NOT hand-write a macro that sets `AttachmentSupport`/`MapMode`.",
     "- To drill a hole / cut a feature into a SINGLE existing solid: add a subtractive feature INSIDE that Body — `create_hole` for round/screw holes, else `create_primitive(operation=\"subtractive\", body_name=...)` or `pocket_sketch`. Do NOT use `boolean_operation` for this; a Part boolean buries the original sketch/pad and makes the model history uneditable.",
     "- For booleans between two SEPARATE objects: use `boolean_operation` (it auto-uses a parametric PartDesign::Boolean when both are Bodies, preserving history)",

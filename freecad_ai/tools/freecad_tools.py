@@ -6214,11 +6214,11 @@ USE_SKILL = ToolDefinition(
     description=(
         "Load a skill's detailed instructions for a complex task. "
         "Skills provide step-by-step construction guides (e.g. enclosure, gear). "
-        "Call this when the user's request matches a skill, then follow the "
-        "returned instructions using your tools. If the skill lists 'Available "
+        "Load missing guidance as needed. Adapt relevant steps to the user's "
+        "goal and current model. If the skill lists 'Available "
         "references', read one on demand by calling use_skill again with the "
         "same name and that file's path (or alias) as `resource`; run a listed "
-        "Python script with run_skill_script."
+        "Python script with run_skill_script only when needed."
     ),
     parameters=[
         ToolParam("name", "string",

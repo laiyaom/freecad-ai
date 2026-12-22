@@ -14,7 +14,9 @@ Create properly sized holes for heat-set threaded inserts (common in 3D printed 
 - **M4**: hole d=5.6mm, depth=6.0mm
 - **M5**: hole d=6.4mm, depth=7.0mm
 
-## Parameters to ask (if not provided)
+## Parameters
+Resolve the target, positions and insert from the selection and design. Ask only about unresolved fit or placement. Omit optional through-holes unless requested.
+
 - **Insert size**: M2 / M2.5 / M3 / M4 / M5
 - **Target object**: which body/feature to cut into
 - **Positions**: XY coordinates or face + offsets

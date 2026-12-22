@@ -622,6 +622,10 @@ class _LLMWorker(QThread):
                     "elapsed": elapsed, "turn": turn,
                 })
 
+                # A guide selected mid-turn can need tools the initial query
+                # did not mention. Match the full registry of a slash turn.
+                if tc.name == "use_skill" and success and not tc.arguments.get("resource"):
+                    self.filter_names = None
                 summary = _tool_summary(self, tc.name, tc.arguments, success, result_text)
                 self._emit(self.tool_call_finished, tc.name, tc.id, success, summary)
 

@@ -37,7 +37,9 @@ Create standard fastener holes: clearance, counterbore, or countersink.
 | M5   | 10.4mm      |
 | M6   | 12.6mm      |
 
-## Parameters to ask (if not provided)
+## Parameters
+Use the selection, pattern and mating hardware. Default to normal clearance where suitable. Ask only about unresolved fit or placement.
+
 - **Screw size**: M2 through M8
 - **Hole type**: clearance / counterbore / countersink
 - **Fit**: close / normal (for clearance holes)

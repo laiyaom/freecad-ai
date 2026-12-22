@@ -14,10 +14,10 @@ equivalent geometry.
   shape", "make a sketch of this", or similar.
 - User wants a starting point for CAD work from a visual reference.
 
-## Required user inputs (ask if missing)
+## Scale and placement
 
 1. **Bounding size in mm** — the real-world size the sketch should occupy.
-   Ask as: "What size (in mm) should this sketch be? Provide either the overall
+   Use reliable dimensions from the request, drawing or model. If scale is unresolved, ask: "What size (in mm) should this sketch be? Provide either the overall
    width or height." Example: "width 40mm" or "height 25mm".
 2. **Plane** — default `XY` if not specified. Accept `XY`, `XZ`, `YZ`.
 3. **Body name** — if the user wants the sketch on an existing body. Default:

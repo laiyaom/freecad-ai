@@ -11,7 +11,7 @@ Agent-neutral by design: nothing here may assume our chat dock or a mode.
 TOOL_GUIDANCE = """\
 **Tool calling strategy:**
 - For solid shapes (box, cylinder, sphere, cone, torus): use `create_primitive` (auto-creates a Body; pass body_name to add to an existing Body, operation="subtractive" to cut)
-- For complex profiles or swept shapes: `create_body` → `create_sketch` → `pad_sketch` / `pocket_sketch` / `revolve_sketch`
+- For profiles: `create_sketch` → `pad_sketch`, `pocket_sketch`, `revolve_sketch`, `loft_sketches` or `sweep_sketch`
 - To sketch on a SELECTED or named planar face of an existing solid (e.g. "sketch on the selected face"): use `create_sketch` with `support` + `face` (get the face name from `list_faces`). It handles the attachment, planar-face validation, and offset — do NOT hand-write a macro that sets `AttachmentSupport`/`MapMode`.
 - To drill a hole / cut a feature into a SINGLE existing solid: add a subtractive feature INSIDE that Body — `create_hole` for round/screw holes, else `create_primitive(operation="subtractive", body_name=...)` or `pocket_sketch`. Do NOT use `boolean_operation` for this; a Part boolean buries the original sketch/pad and makes the model history uneditable.
 - For booleans between two SEPARATE objects: use `boolean_operation` (it auto-uses a parametric PartDesign::Boolean when both are Bodies, preserving history)
@@ -20,18 +20,12 @@ TOOL_GUIDANCE = """\
 - For reading or changing parameters in a VarSet or Spreadsheet: use `read_variable_set`/`edit_variable_set` or `read_spreadsheet`/`edit_spreadsheet` — never `modify_property` on a spreadsheet cell (the change is lost on reload)
 - For exporting to STEP, STL, or other formats: use `export_model`
 
-**Important:** Always create a PartDesign Body with `create_body` before using sketch/pad/pocket workflows.
+**Important:** Reuse the target Body. Use `create_body` when a new PartDesign Body is needed. Standalone sketches need no Body.
 
 **Important — preserve parametric history:** When MODIFYING an existing solid (drilling holes, adding/removing material), keep working inside its existing Body by appending features (subtractive/additive `create_primitive` with `body_name`, `pocket_sketch`, `pad_sketch`, `fillet_edges`, etc.). This leaves every original sketch and feature editable in the model tree. Avoid Part-workbench booleans on a parametric Body — they collapse its history.
 
-**Important:** Execute only what the user requests. Do not add extra steps, infer additional intent, or repeat tool calls that already succeeded. Once the requested operations are complete, report the result and stop.
+**Important:** Execute only what the user requests. Include necessary setup, intermediate features, checks and corrections. Reuse successful work. Avoid unrelated changes.
 
 **Important — first-class tools over raw code:** `execute_code` and `run_macro` are a last resort. Before writing raw FreeCAD Python, scan the tool list; if a tool already covers the operation, call it. In particular, attaching a sketch to a selected or named face is `create_sketch(support=…, face=…)`, NOT a hand-written `AttachmentSupport`/`MapMode` macro. Raw code skips each tool's validation and parametric-history handling and is more error-prone.
 
-**Enclosure construction pattern** (base + snap-fit lid, T=wall thickness):
-1. Base: create_body → outer rectangle at (0,0) size L×W → pad H → pocket sketch at **offset=H**, inner rect at (T,T) size (L-2T)×(W-2T) → pocket **length=H-T**
-2. Lid: **use `create_enclosure_lid`** with length=L, width=W, wall_thickness=T, clearance=1.0 (computes lip dimensions automatically)
-3. Position lid: transform_object translate_z=**H-3**
-4. Ridge on base: create_inner_ridge wall_thickness=T, z_position=H-2
-5. Snap tabs on lid: create_snap_tabs wall_thickness=T, clearance=1.0, lip_height=3
-6. Hide sketches: execute_code `for obj in App.ActiveDocument.Objects:\n    if obj.TypeId == "Sketcher::SketchObject":\n        obj.Visibility = False`"""
+**Enclosure construction pattern** (when requested): size the pocket from wall and floor thickness. Match the lid to the opening. Use `create_inner_ridge` and `create_snap_tabs` for snap fits. Derive clearances and placement from the design. Preserve unrelated visibility."""

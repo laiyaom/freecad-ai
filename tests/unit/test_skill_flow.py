@@ -23,6 +23,10 @@ CONTROLLER = ["complex-modeling", "surface-modeling", "isolated-modeling"]
     ("制作一个齿轮", ["gear"]),
     ("Build a honeycomb", ["lattice"]),
     ("生成一个电子外壳", ["enclosure"]),
+    ("先检查模型尺寸，再创建游戏手柄", CONTROLLER),
+    ("先修复草图再创建参数化曲面", ["model-repair", "surface-modeling", "partdesign-modeling"]),
+    ("Modify the existing Body with a loft", ["surface-modeling", "partdesign-modeling"]),
+    ("只检查模型，不要修改游戏手柄", ["geometry-validation"]),
     ("检查模型尺寸", ["geometry-validation"]),
     ("Repair the broken solid", ["model-repair"]),
     ("创建一个简单方块", []),
@@ -130,3 +134,18 @@ def test_subscription_recovery(turn):
         assert call("get_document_state", {}, "d")[0]
         assert "[geometry-validation]" in call("create_primitive", {}, "e")[1]
     assert "[model-repair]" not in str(worker._tool_results)
+
+
+def test_late_guide_can_reach_tools_omitted_by_reranking(turn):
+    from freecad_ai.tools.freecad_tools import USE_SKILL
+    from freecad_ai.ui.chat_widget import _LLMWorker
+    from tests.unit._worker_harness import DONE, ScriptedClient, call, run_worker, text
+    conversation, registry, _ = turn
+    registry.register(USE_SKILL)
+    worker = _LLMWorker(conversation, "system", registry=registry, filter_names={"use_skill"})
+    load_guide = call("a", "use_skill")
+    load_guide.tool_call.arguments["name"] = "complex-modeling"
+    client = ScriptedClient([[load_guide, DONE], [text("ok"), DONE]])
+    run_worker(worker, client)
+    assert "create_primitive" not in str(client.sent[0]["tools"])
+    assert "create_primitive" in str(client.sent[1]["tools"])

@@ -191,7 +191,10 @@ def test_modeling_and_response_rules_match_available_tools(mode, tools, monkeypa
     assert "Project instructions" in prompt
     if mode == "act" and tools:
         assert prompt.count("## Available Skills") == 1
-        assert "use_skill" in prompt and "at most once" in prompt
+        assert "use_skill" in prompt and "at most once" not in prompt
+        assert "without waiting for approval between stages" in prompt
+        assert "switch approaches" in prompt and "finish independent work" in prompt
+        assert "Do not add extra steps" not in prompt
         assert FREECAD_API_REFERENCE not in prompt
     else:
         assert "use_skill" not in prompt
